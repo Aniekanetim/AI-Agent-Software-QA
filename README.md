@@ -2,13 +2,9 @@
 
 A portable workflow for an AI QA agent to join a project, build product understanding and perform assigned QA work with human review. Guided onboarding prepares context, tools and access. Product Discovery learns how an application behaves. QA evaluates assigned work against an agreed test basis, investigates findings and proposes readiness. Humans maintain the product baseline and own scoped decisions; developers fix or refute reported defects.
 
-**Package version:** 1.16.3 — updated 26 November 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
+**Package version:** 1.16.4 — updated 29 November 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
 
-[Company context](automation/company-context/README.md) connects selected Slack channels during onboarding or **Settings → Company context**. Reuse existing access, follow company/project discussions and cite actual decisions without manual duplication. Source refresh and interpretation feed the existing case and release checks; the package includes no live Slack connection or active refresh schedule. [Slack access](automation/slack/README.md) · [Verification and limits](docs/company-context-validation.md)
-
-One human decision authorizes a reviewed batch. The [case execution workflow](automation/execution/README.md) verifies starting conditions and checkpoints as cases run and retains evidence for the verdicts.
-
-Choose a [task source](automation/task-source/README.md) during onboarding or in Settings. The local QA folders are available by default. Jira, ClickUp, Linear and Asana adapters are available for sandbox verification.
+**Read in this order:** [SETUP.md](SETUP.md) to prepare a copy, [AGENTS.md](AGENTS.md) for the rules the agent follows, then [how the pieces work together](#how-the-pieces-work-together). Package history is in [package notes](docs/package-notes.md).
 
 ## Use with your AI agent
 
@@ -44,6 +40,7 @@ An agent needs repository-reading and QA-file access plus the capabilities requi
 
 The [global mailbox policy](automation/email/mailbox-policy.md) gives every adopting agent a standard way to manage test identities: fresh aliases use a maximum 10-character email local part, readable account context stays in the private register, retests reuse the exact identity, and verification matches the full alias to the current request. The helpers prepare identities and preserve correlation; actual application registration and provider delivery require project-specific execution.
 
+
 ## Fork, use as a template or clone
 
 [Fork this repository](https://github.com/Aniekanetim/AI-Agent-Software-QA/fork) to maintain your own copy, or select [Use this template](https://github.com/Aniekanetim/AI-Agent-Software-QA/generate) for a fresh project repository. Both start from the workflow files; supply your own project context and test authorization.
@@ -56,6 +53,18 @@ npm run qa -- onboarding start
 ```
 
 Open the clone as your QA project, follow SETUP.md and give your agent the [bootstrap prompt](docs/bootstrap-prompt.md). For an existing application repository, merge deliberately using the setup/adoption instructions; preserve its current working contract and README.
+
+
+## Start a new project
+
+1. Make a project-specific copy of this folder and follow SETUP.md. Keep an untouched master for reuse.
+2. Give the agent the [bootstrap prompt](docs/bootstrap-prompt.md) and complete guided onboarding: provide, discover or combine context; choose tools, mailboxes and operating preferences. Unavailable requirements remain explicit gaps.
+3. For learning, use a [discovery request](Product%20Discovery/templates/discovery-request.md). Testing assignments come from Ready for QA or configured eligible PR intake. A QA ticket can link targeted discovery.
+4. Review the applicable discovery or QA briefing before dependent execution. Reusable regression policies need an actual informed decision covering their exact scope.
+5. Configure optional check-ins/PR triggers through the actual host after the manual procedure works. [Settings](Onboarding/settings.md) remain available later.
+
+The included context and record files are templates, not project requirements, results or approvals. [Package notes](docs/package-notes.md) explain the source, preserved workflow rules and verification limits.
+
 
 ## How the pieces work together
 
@@ -79,6 +88,16 @@ Open the clone as your QA project, follow SETUP.md and give your agent the [boot
 | [Automation](automation/README.md) | Browser/API/email/GitHub helpers, native check-ins and reviewed PR-regression integration |
 | [Portability](docs/portability.md) | Adoption on another project or machine without inheriting credentials or stale approvals |
 
+
+## Task sources, execution and company context
+
+Choose a [task source](automation/task-source/README.md) during onboarding or in Settings. The local QA folders are available by default. Jira, ClickUp, Linear and Asana adapters are available for sandbox verification.
+
+
+One human decision authorizes a reviewed batch. The [case execution workflow](automation/execution/README.md) verifies starting conditions and checkpoints as cases run and retains evidence for the verdicts.
+
+[Company context](automation/company-context/README.md) connects selected Slack channels during onboarding or **Settings → Company context**. Reuse existing access, follow company/project discussions and cite actual decisions without manual duplication. Source refresh and interpretation feed the existing case and release checks; the package includes no live Slack connection or active refresh schedule. [Slack access](automation/slack/README.md) · [Verification and limits](docs/company-context-validation.md)
+
 ## Discovery and QA
 
 There are two execution procedures, connected through explicit requests and the two context stores. Discovery requests say what to learn; the [discovery procedure](Product%20Discovery/discovery-workflow.md) explains how to explore and document it. QA tickets say what to test; the QA workflow below governs testing and defect handling. Discovery does not use Dev Todo, Retest, Rework or Tested-Ok as learning stages.
@@ -97,37 +116,6 @@ Parent QA assignment completion requires the current [module-by-module assessmen
 
 Each fix in Retest needs [confirmation and required regression evidence](automation/regression/README.md) on the observed build. Every move to Rework requires a reviewed failure of the original confirmation. Every parent G5 decision binds the current release scope and manifest. Connected boards also require a fresh authoritative inventory check at publication and closure. Projects can reuse matching CI, scripted, or manual test observations.
 
-## Maintain testing knowledge and coverage
-
-[QA Process Context](QA%20Process%20Context/README.md) connects project strategy/plans, design/exploration, coverage/RTM, configuration, test data and regression. It supplies project-specific testing knowledge without replacing human requirements or AI discoveries. The agent maintains operational records within reviewed policy; human owners remain accountable for material decisions.
-
-Consider positive, negative and edge cases across relevant interfaces/objectives. Select techniques deliberately and use bounded exploratory charters for additional questions. Labels overlap: one positive boundary case is one case. Track designed and actually exercised conditions separately from Pass/Fail/Partial/Blocked/Not run outcomes. Unknown intent and excluded areas remain visible; complete identified coverage does not promise exhaustive testing.
-
-Tickets remain the shared reporting entry point and link their canonical results and completion packet. The optional [coverage helper](automation/coverage/README.md) checks a read-only snapshot for consistent counts/references; it runs no product tests and grants no approval. New adoption starts unconfigured; existing projects preserve records and adopt only missing process preparation.
-
-## Understand feature connections and change impact
-
-The root [Application Flow Map](Application%20Flow%20Map/README.md) links features, shared components and integrations to intended sources, observed evidence and relevant tests. The agent maintains a bounded inventory and relationship register; diagrams present those records. Human product sources remain the requirement authority, and original observations stay in discovery context.
-
-Ask your agent: **What depends on authentication? Why did you include refunds? Which connections are inferred or stale?** The agent reads the project's records and explains paths, conditions, risks, proposed checks, exclusions and uncertainty through the [impact briefing](QA%20Process%20Context/Regression%20Management/impact-analysis.md). Users can review/correct this reasoning through conversation without maintaining each map entry themselves. Unconfigured projects receive an honest gap explanation, not invented connections.
-
-The optional [map helper](automation/flow-map/README.md) validates a temporary projection and traces upstream/downstream candidates with cycle and depth controls. It does not select final tests, authorize work or establish coverage. Mapping extends through supplied context and authorized discovery; there is no automatic whole-application crawl. Missing paths do not prove independence. Map/source revisions and the served build remain separate.
-
-## WebMCP as an additional capability
-
-The [Chrome DevTools bundle](automation/chrome-devtools/README.md) gives the agent MCP and CLI routes to inspect Chrome and use WebMCP actions exposed by the current application. The agent selects a suitable method per task; onboarding reuses working installations and native connections. Application tool availability depends on the page, role, state and compatible browser. Invocations, independent application verification and QA verdicts remain separate. [Validation evidence and limits](docs/webmcp-validation.md) distinguish helper tests, native browser rehearsals and current-harness access.
-
-The [origin and document guards](docs/webmcp-context-guards.md) require exact configured origins and a fresh inspectable document-tree binding before helper execution. Iframe navigation invalidates the old inventory even with unchanged tool definitions. Opaque or unverified frame context blocks dependent actions while observation and other suitable methods remain available.
-
-## Agent-selected tools and test data
-
-The agent chooses suitable accessible tools for each task or step, explaining significant choices and limits. Onboarding discovers capabilities and establishes constraints/visibility; it does not impose a preferred browser or a fixed tool per testing category. Bundled and other permitted tools can be combined. Explicit task requirements and approved regression commands remain applicable. Read [the selection procedure](automation/tools/task-selection.md).
-
-The agent can generate synthetic inputs and prepare/reuse authorized application state. Missing attached datasets are not automatic blockers. Generated values, prepared records and verified starting states remain distinct; continuation/retests retain the exact identity where required. Genuine missing rules/access/state produce a precise owner question while independent authorized work continues. Read [the data policy](QA%20Process%20Context/Test%20Data%20Management/preparation-policy.md).
-
-You can finish onboarding and supply data later. Ask **What test data is available?** or open **Settings → Test data and datasets** to find registered revisions. When a task needs new inputs, follow [guided intake](automation/data/intake.md), then link the selected revision and verified starting state to the [reviewed execution scope](automation/data/README.md#bind-readiness-to-execution).
-
-Project readiness lists deferred checkpoints and optional capability gaps separately from blockers. Read-only assessments support task preparation. Use the human review gates for material changes and the existing authorization for routine choices.
 
 ## Ticket movement
 
@@ -148,26 +136,55 @@ New assignment -> Ready for QA -> Tested-Ok after criteria and review
 
 A separate regression creates a new linked Dev Todo ticket. The parent assignment waits on its blocking findings; completing one bug does not approve the entire build. Missing requirements stay as comments on the original ticket, linked in the board's developer-question index.
 
-## Start a new project
-
-1. Make a project-specific copy of this folder and follow SETUP.md. Keep an untouched master for reuse.
-2. Give the agent the [bootstrap prompt](docs/bootstrap-prompt.md) and complete guided onboarding: provide, discover or combine context; choose tools, mailboxes and operating preferences. Unavailable requirements remain explicit gaps.
-3. For learning, use a [discovery request](Product%20Discovery/templates/discovery-request.md). Testing assignments come from Ready for QA or configured eligible PR intake. A QA ticket can link targeted discovery.
-4. Review the applicable discovery or QA briefing before dependent execution. Reusable regression policies need an actual informed decision covering their exact scope.
-5. Configure optional check-ins/PR triggers through the actual host after the manual procedure works. [Settings](Onboarding/settings.md) remain available later.
-
-The included context and record files are templates, not project requirements, results or approvals. [Package notes](docs/package-notes.md) explain the source, preserved workflow rules and verification limits.
-
-## License
-
-The workflow files and templates are available under the [MIT license](LICENSE). Linked external standards and documentation remain with their respective publishers.
 
 ## Deferred and canceled work
 
 The [board](QA%20task%20management%20Board/README.md) has seven statuses. Deferred parks work for an owner review; Canceled records work no longer being pursued. Both preserve ticket identity/history and are excluded from execution. A lower priority alone keeps work in its working queue. [Lifecycle helpers and upgrade guidance](automation/board/README.md) cover transitions, due reviews, recovery, current-ticket execution checks and uncertain running operations. Moves preserve immutable evidence and propose incoming link changes; only explicitly authorized mutable navigation is edited automatically. Completed legacy results are reused during migration, and ordinary report examples do not block unrelated work. Cancellation is not a test pass or release approval.
+
 
 ## Blocked work needing attention
 
 Optional [blocker notifications](automation/attention/README.md) tell the responsible person what input or decision is needed. A summary reports the backlog and initially shows up to three action groups, grouping tasks only when they share a real action/dependency. The full list stays available; the agent helps resolve one selected question or decision at a time.
 
 Configure the actual host conversation, recipients, notifier, pacing and quiet hours once. Existing projects keep their behavior until enabled, and notification preferences preserve completed onboarding. Preparation, actual presentation, acknowledgement and resolution remain separate. Snoozing a reminder never moves a task to Deferred; a notification never approves testing or runs it. This package enables no notification schedule or outbound email channel.
+
+## Maintain testing knowledge and coverage
+
+[QA Process Context](QA%20Process%20Context/README.md) connects project strategy/plans, design/exploration, coverage/RTM, configuration, test data and regression. It supplies project-specific testing knowledge without replacing human requirements or AI discoveries. The agent maintains operational records within reviewed policy; human owners remain accountable for material decisions.
+
+Consider positive, negative and edge cases across relevant interfaces/objectives. Select techniques deliberately and use bounded exploratory charters for additional questions. Labels overlap: one positive boundary case is one case. Track designed and actually exercised conditions separately from Pass/Fail/Partial/Blocked/Not run outcomes. Unknown intent and excluded areas remain visible; complete identified coverage does not promise exhaustive testing.
+
+Tickets remain the shared reporting entry point and link their canonical results and completion packet. The optional [coverage helper](automation/coverage/README.md) checks a read-only snapshot for consistent counts/references; it runs no product tests and grants no approval. New adoption starts unconfigured; existing projects preserve records and adopt only missing process preparation.
+
+
+## Understand feature connections and change impact
+
+The root [Application Flow Map](Application%20Flow%20Map/README.md) links features, shared components and integrations to intended sources, observed evidence and relevant tests. The agent maintains a bounded inventory and relationship register; diagrams present those records. Human product sources remain the requirement authority, and original observations stay in discovery context.
+
+Ask your agent: **What depends on authentication? Why did you include refunds? Which connections are inferred or stale?** The agent reads the project's records and explains paths, conditions, risks, proposed checks, exclusions and uncertainty through the [impact briefing](QA%20Process%20Context/Regression%20Management/impact-analysis.md). Users can review/correct this reasoning through conversation without maintaining each map entry themselves. Unconfigured projects receive an honest gap explanation, not invented connections.
+
+The optional [map helper](automation/flow-map/README.md) validates a temporary projection and traces upstream/downstream candidates with cycle and depth controls. It does not select final tests, authorize work or establish coverage. Mapping extends through supplied context and authorized discovery; there is no automatic whole-application crawl. Missing paths do not prove independence. Map/source revisions and the served build remain separate.
+
+
+## Agent-selected tools and test data
+
+The agent chooses suitable accessible tools for each task or step, explaining significant choices and limits. Onboarding discovers capabilities and establishes constraints/visibility; it does not impose a preferred browser or a fixed tool per testing category. Bundled and other permitted tools can be combined. Explicit task requirements and approved regression commands remain applicable. Read [the selection procedure](automation/tools/task-selection.md).
+
+The agent can generate synthetic inputs and prepare/reuse authorized application state. Missing attached datasets are not automatic blockers. Generated values, prepared records and verified starting states remain distinct; continuation/retests retain the exact identity where required. Genuine missing rules/access/state produce a precise owner question while independent authorized work continues. Read [the data policy](QA%20Process%20Context/Test%20Data%20Management/preparation-policy.md).
+
+You can finish onboarding and supply data later. Ask **What test data is available?** or open **Settings → Test data and datasets** to find registered revisions. When a task needs new inputs, follow [guided intake](automation/data/intake.md), then link the selected revision and verified starting state to the [reviewed execution scope](automation/data/README.md#bind-readiness-to-execution).
+
+Project readiness lists deferred checkpoints and optional capability gaps separately from blockers. Read-only assessments support task preparation. Use the human review gates for material changes and the existing authorization for routine choices.
+
+
+## WebMCP as an additional capability
+
+The [Chrome DevTools bundle](automation/chrome-devtools/README.md) gives the agent MCP and CLI routes to inspect Chrome and use WebMCP actions exposed by the current application. The agent selects a suitable method per task; onboarding reuses working installations and native connections. Application tool availability depends on the page, role, state and compatible browser. Invocations, independent application verification and QA verdicts remain separate. [Validation evidence and limits](docs/webmcp-validation.md) distinguish helper tests, native browser rehearsals and current-harness access.
+
+The [origin and document guards](docs/webmcp-context-guards.md) require exact configured origins and a fresh inspectable document-tree binding before helper execution. Iframe navigation invalidates the old inventory even with unchanged tool definitions. Opaque or unverified frame context blocks dependent actions while observation and other suitable methods remain available.
+
+
+## License
+
+The workflow files and templates are available under the [MIT license](LICENSE). Linked external standards and documentation remain with their respective publishers.
+
