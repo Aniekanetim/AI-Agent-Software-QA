@@ -37,6 +37,7 @@ import { assessData, type DataPreparation } from './data/preparation.js';
 import { datasetDirectory, inspectDatasets, type DatasetIndex } from './data/datasets.js';
 import { preflightLocalData, prepareLocalCase } from './data/local.js';
 import * as caseExecution from './execution/cases.js';
+import * as projectImage from './image/image.js';
 import { inspectSource, type SourceFormat } from './data/source-inspection.js';
 import { dataStatus, listIntake, noteCandidate, previewIntake, registerIntake, type CandidateRequest, type IntakeRequest } from './data/intake.js';
 import * as chromeConfig from './chrome-devtools/config.js';
@@ -81,6 +82,7 @@ async function currentPr(repository: string, number: number) {
 }
 const help = {
   'company-context': 'status | discover [--input] | inspect --connection [--input] | channels --connection [--previous] [--budget] --source | import-host-catalog --input | catalog-job --operation | catalog-jobs --connection | recover-catalog --operation --source | prepare-boundary/prepare-release/prepare-fix/prepare-disposition --input | preview/apply --input | recover --operation | refresh --binding [--budget] | resume --job [--retry-failures] | recover-refresh --job --source | job --job | import-host-page --input | sources --binding | claim/analyze/bind-basis/verify-basis/impact/equivalent/reconcile-source/source-link/import-link/join/disconnect/schedule --input : selected read access supplies context, not test or posting authority',
+  image: 'setup --repository owner/name [--every 1h|4h|6h|12h|1d|2d|7d|manual] | snapshot | schedule --every <timing> | status | restore : private restorable image of this whole project',
   cases: 'validate --input | start --input | next --input | observe --input | reconcile-runner --input | status --id | finish --id',
   regression: 'register --input | approve-plan --input | status --fix | retain-results --input | record-review --input | release --input',
   release: 'library --input | scope --input | preview-scope --input | bind-scope --input | invalidate-scope --input | retain-run --input | runs --input | assess --input | record-assessment --input | verify-assessment --input | route [--ticket-url]',
@@ -154,6 +156,20 @@ async function main() {
     else if (action === 'import-link') output(recordSourceLink(root, input()));
     else if (action === 'join') { const value = input<Parameters<typeof companyConfig.joinChannel>[1]>(); output(await companyConfig.joinChannel(root, value, apiAdapter(root, companyStore.binding(root, value.bindingId).connectionId))); }
     else throw new Error('Unknown company-context command.');
+    return;
+  }
+  if (area === 'image') {
+    if (action === 'setup') {
+      const every = options.get('every');
+      if (every !== undefined) projectImage.validateSchedule(every);
+      const command = registry.selectedCommand(root, 'github');
+      const gh: projectImage.Exec = (_name, args, opts) => projectImage.exec(command.executable, [...command.prefix, ...args], opts);
+      output(projectImage.setup(root, { repository: option('repository'), gh, schedule: every as projectImage.Schedule | undefined }));
+    } else if (action === 'snapshot') output(projectImage.snapshot(root));
+    else if (action === 'schedule') { const every = option('every'); projectImage.validateSchedule(every); output(projectImage.applySchedule(root, every)); }
+    else if (action === 'status') output(projectImage.status(root));
+    else if (action === 'restore') output(projectImage.restore(root));
+    else throw new Error('Run image help to see the available commands.');
     return;
   }
   if (area === 'cases') {
@@ -383,8 +399,9 @@ async function main() {
     return;
   }
   if (area === 'onboarding') {
+    if (action === 'start' && projectImage.restoredNotice(root)) { output({ restored: projectImage.restoredNotice(root), progress: readState(root).value }); return; }
     if (action === 'start') { output({ roadmap: labels, progress: readState(root).value, harness: readHarness(root), next: 'Inspect existing records and reuse the supplied target. Show the roadmap and use onboarding next to present the first missing target decision before browser setup. Reconcile legacy browser setup with the Standard default unless the project opted in to Strict.', testData: 'Continue if data will arrive later. When a task needs it, use data status to find or prepare a suitable dataset.' }); return; }
-    if (action === 'status') { const state = readState(root).value; output({ state, readiness: readiness(root, state), browserAccess: browserAccess.browserAccessStatus(root) }); return; }
+    if (action === 'status') { const state = readState(root).value; output({ state, readiness: readiness(root, state), browserAccess: browserAccess.browserAccessStatus(root), ...(projectImage.restoredNotice(root) ? { restored: projectImage.restoredNotice(root) } : {}) }); return; }
     if (action === 'next') { output(conversation.next(root, options.get('repeat-source'))); return; }
     if (action === 'queue') conversation.queueQuestions(root, input());
     else if (action === 'shown' || action === 'not-shown') conversation.acknowledge(root, option('id'), option('source'), action === 'shown');

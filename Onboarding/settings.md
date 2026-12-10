@@ -16,6 +16,7 @@ Say **Open settings** at any point. The agent shows current values and these are
 12. Task source
 13. Test data and datasets
 14. Company context
+15. Project image
 
 **Company context → Slack** shows the actual workspace/account, selected channels, history/read gaps, freshness and directory capabilities. Use [guarded company configuration](../automation/company-context/README.md) to add/remove channels or reconnect. Generic JSON saves cannot replace source settings. Preserve Back, Cancel, Close and unrelated onboarding answers. A channel selection is distinct from actual membership/read access; completed external membership changes remain recorded if an edit is canceled.
 
@@ -60,6 +61,10 @@ Choose **Test data and datasets** or ask **What test data is available?** to see
 Use [task selection](../automation/tools/task-selection.md) to set actual constraints in `.local/tool-policy.json`; never require a preferred tool as an onboarding condition. Historical browser settings/replies remain available. Changing an optional tool does not invalidate unrelated task capabilities. Project readiness lists capability gaps separately; it is not permission to run an unverified task.
 
 Maintain preparation limits and responsibilities in the canonical [data policy/plan](../QA%20Process%20Context/Test%20Data%20Management/README.md), referenced from existing review/project settings rather than another copy. The agent generates routine synthetic inputs and establishes authorized state; clarify only material missing limits, intent or dependencies. Preserve actual scope, identity reuse, retention and cleanup decisions.
+
+## Project image
+
+**Project image** shows the private repository, snapshot timing, last snapshot and any skipped files (`image status`). Change the timing with `image schedule --every <1h|4h|6h|12h|1d|2d|7d|manual>`, which also updates the computer's scheduler; take one now with **Snapshot now** (`image snapshot`). Turn it on with `image setup`. See [project image](../automation/image/README.md). Generic JSON saves cannot change the schedule.
 
 ## Chrome DevTools settings
 

@@ -1,6 +1,10 @@
 # Package notes
 
-**Version:** 1.16.4. **Created:** 22 October 2026. **Updated:** 29 November 2026. **State:** reusable workflow package.
+**Version:** 1.18.0. **Created:** 22 October 2026. **Updated:** 10 December 2026. **State:** reusable workflow package.
+
+## Version 1.18.0 — restorable project image
+
+A project can keep a [project image](../automation/image/README.md): the whole project folder, including `.local/` state, `.env` files, sign-in sessions and secrets, in the user's own private GitHub repository. `image setup` creates or reuses the private repository and takes the first snapshot; `image schedule` sets timed snapshots (every 1, 4, 6 or 12 hours, daily, every 2 days, weekly, or on demand only) on the computer's own scheduler; `image restore` brings the project back on another machine byte for byte, restores the project's own Git history, writes host configuration back, reinstalls pinned tools, re-runs tool and browser checks and re-creates the schedule. Onboarding reports a restored project as complete. Installed packages, downloaded browsers and CLIs are rebuilt rather than copied. Onboarding step 5 and **Settings → Project image** offer it; portability and the agent rules name the private image as the one place where secrets may be committed.
 
 ## Version 1.16.4 — documentation readability
 
