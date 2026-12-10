@@ -28,8 +28,9 @@ const existingAreas = [
 const taskSource = { id: 'taskSource', label: 'Task source', files: [sourcePath], stage: 'operation' } as const;
 const testData = { id: 'testData', label: 'Test data and datasets', files: [], stage: 'operation' } as const;
 const companyContext = { id: 'companyContext', label: 'Company context', files: [companySettingsPath], stage: 'understanding' } as const;
-export const areas = [...existingAreas, taskSource, testData, companyContext] as const;
-const menuChoices = [...existingAreas, { id: 'close', label: 'Close settings' }, taskSource, testData, companyContext] as const;
+const projectImage = { id: 'projectImage', label: 'Project image', files: ['.local/image/config.json'], stage: 'operation' } as const;
+export const areas = [...existingAreas, taskSource, testData, companyContext, projectImage] as const;
+const menuChoices = [...existingAreas, { id: 'close', label: 'Close settings' }, taskSource, testData, companyContext, projectImage] as const;
 interface NotificationRecovery { questionId: string; preferencesPath: string; preferencesRevision: string | null; recordedAt: string; action: 'leftWithoutUpdatingNotificationEdit' }
 interface Menu { schemaVersion: 1; open: boolean; area: string | null; questionId: string | null; source: string | null; questionKind?: 'attention' | 'companyContext'; notificationRecoveryHistory?: NotificationRecovery[]; companyRecoveryHistory?: { questionId: string; recordedAt: string }[] }
 const path = '.local/settings-menu.json';

@@ -10,6 +10,8 @@ Use this procedure in a project-specific QA root. Preserve the existing working 
 
 ## 1. Inspect before asking
 
+If `onboarding start` reports `restored`, this project was restored from its [project image](../automation/image/README.md). Onboarding is already complete: report the restore and any warnings, then continue from the shared progress checkpoint without asking onboarding questions again.
+
 Read AGENTS.md, shared progress, both product-context indexes, [QA Process Context](../QA%20Process%20Context/README.md), existing onboarding state/settings and applicable records. Identify available source revisions, target URLs, owners, operating limits and actual tool inventory. Reuse information already provided, including answers volunteered before their roadmap stage. An empty template is not project knowledge.
 
 Show the [roadmap](README.md#roadmap) with completed, pending, blocked and deferred items. Explain the immediate missing decision. Use `onboarding roadmap-shown --source <actual-message-reference>` only after showing it.
@@ -67,6 +69,8 @@ Brief the human on intended versus observed/inferred connections and remaining u
 Ask where the project’s QA agent should pick up work. Offer **Use the local task manager** and **Connect a task management app**. For a live board, show Jira, ClickUp, Linear and Asana, describe their verification status, then use the [task source setup and preview](../automation/task-source/README.md) to verify the connection, scope and queue mappings. Present the eligible tickets and proposed board actions before the user saves the choice. Saving activates the selected source. Keep the prior choice while the setup is incomplete and record any work that depends on it. Existing projects without a saved choice use their local folders. Settings → Task source opens the same setup.
 
 Establish on-demand, scheduled, events or combined operation. Reuse already supplied preferences; do not ask for them again. Discuss cadence/timezone, eligible repositories/PRs, evidence retention, reporting channels and accountable reviewers. Settings remain available after onboarding.
+
+Offer the [project image](../automation/image/README.md): a private GitHub repository holding the whole project, secrets included, so it can be restored on another machine without onboarding again. If the user wants it, ask for the repository name and how often it updates (every hour, 4 hours, 6 hours, 12 hours, daily, every 2 days, weekly or on demand only), then run `image setup`.
 
 A schedule must be configured through the actual host scheduling feature after authorization. In local mode, PR polling/event intake creates or updates linked assignments without executing tests. For a live board, start from its native ticket and follow the live-board scope and build checks. A reviewed reusable regression policy can authorize matching automatic runs; brief every covered action, expected outcome and limit before that policy decision. A new policy is not approved because it was generated or saved. Preserve G3 findings decisions and G5 sign-off/handoff.
 

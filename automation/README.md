@@ -44,6 +44,8 @@ Developer check-ins remain their own routine against Dev Todo/Rework and the una
 
 ## Move to another machine
 
+A project with a [project image](image/README.md) restores with `image restore`, including its snapshot schedule. Otherwise:
+
 Follow [portability instructions](../docs/portability.md). Verify the new root, target chat and tool access. Do not copy machine-level automation TOML, an old thread ID or credentials to simulate setup. Before arranging replacement ownership, identify any old schedule that could operate on the same project; change or pause it only with the relevant user authorization and record the result.
 
 ## GitHub triggers and readiness records

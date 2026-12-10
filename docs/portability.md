@@ -12,6 +12,8 @@ Preserve a destination project's existing instructions and records when merging.
 
 ## The same project on another machine
 
+If the project keeps a [project image](../automation/image/README.md), restore it: clone the private image repository, run `npm ci --ignore-scripts --cache .local/npm-cache`, then `npm run qa -- image restore`. Everything comes back as it was, including `.local/` state, settings, approvals, `.env` files and sign-in sessions; restore reinstalls the pinned tools, re-runs the tool and browser checks, re-creates the snapshot schedule and leaves onboarding complete. The steps below are the manual fallback for a project without an image.
+
 Transfer project-specific QA files, both context stores, discovery requests, tickets, test sources and relevant sanitized evidence. Preserve IDs, source/entry versions, conversations, decisions, results and links. Keep human-baseline and AI-knowledge ownership separate. Shared records must describe the resumption checkpoint without the former machine's chat.
 
 If using Git, confirm the intended branch/revision and include needed uncommitted files explicitly. Otherwise make a complete folder copy and retain a dated versioned snapshot. Do not assume a conversation sync also transfers local files; [official project guidance](https://learn.chatgpt.com/docs/projects) treats these separately.
@@ -20,7 +22,7 @@ On the destination:
 
 1. Open the actual QA root as the primary project directory and read its AGENTS.md.
 2. Record actual machine-specific paths in agent-maintained setup/progress; ask the human owner to update the canonical environment reference if needed. Recheck links/source availability. Hosted-only discovery needs a URL, not an application checkout.
-3. Reconnect required tools/accounts. Install local application dependencies only when required. Establish sign-in securely; do not transfer cookies, tokens or browser storage state as context. Exclusion rules do not untrack previously committed secrets.
+3. Reconnect required tools/accounts. Install local application dependencies only when required. Establish sign-in securely; do not transfer cookies, tokens or browser storage state as context outside a private project image. Exclusion rules do not untrack previously committed secrets.
 4. Verify human sources/design revisions, relevant discovery entry versions/freshness, served identity, data isolation and tools. An undisclosed build remains Unknown; copied observations/results are not fresh execution.
 5. Read the active request/ticket, actual decisions and latest responses. Reuse applicable authorization; changed scope/criteria/risk returns to the relevant discovery review or QA gate. Retain claims and unanswered questions rather than restarting them.
 6. Perform a manual board check-in. Review pending claims/owners so two workers do not process the same ticket.
