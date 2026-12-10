@@ -1,6 +1,10 @@
 # Package notes
 
-**Version:** 1.16.4. **Created:** 22 October 2026. **Updated:** 29 November 2026. **State:** reusable workflow package.
+**Version:** 1.17.0. **Created:** 22 October 2026. **Updated:** 10 December 2026. **State:** reusable workflow package.
+
+## Version 1.17.0 — standard test-case tables in reviews
+
+Every review now presents its cases in one [standard test-case table](../QA/Quality%20assurance/test-case-table.md): Test ID, Scenario, Test case, Preconditions, Steps to reproduce, Test data, Expected result, Actual result and Status, with a short **Why these cases** note under it. Planned cases show Not run; executed cases show what was observed. The approval rules in the QA workflow and `AGENTS.md`, the board check-in, the impact briefing and the plan, review, results, suite and handoff templates use it. `cases table` prints the table from a reviewed batch or an execution. Case records accept optional `scenario`, `testCase` and `testData`, and observations accept an optional `actual` description; existing records and approvals are unchanged and still print.
 
 ## Version 1.16.4 — documentation readability
 

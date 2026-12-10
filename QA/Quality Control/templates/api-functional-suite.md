@@ -6,9 +6,9 @@
 
 **Discovery references:** <relevant OBS IDs/versions or None used; observed interfaces do not replace the accepted contract or test basis>.
 
-| TC ID | Scenario | Test case | Preconditions | Steps | Test data | Expected result |
-| --- | --- | --- | --- | --- | --- | --- |
-| <stable ID> | <high-level behavior> | <specific request/business rule> | <starting record/auth state> | 1. Send <METHOD and full URL> using Payload A.<br>2. Read <exact endpoint or returned field>.<br>3. Confirm <business outcome>. | Payload A; <exact parameters/headers> | <status, relevant response and saved-state outcome> |
+| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <stable ID> | <high-level behavior> | <specific request/business rule> | <starting record/auth state> | 1. Send <METHOD and full URL> using Payload A.<br>2. Read <exact endpoint or returned field>.<br>3. Confirm <business outcome>. | Payload A; <exact parameters/headers> | <status, relevant response and saved-state outcome> | Not run | Not run |
 
 ## Payload A
 
@@ -20,7 +20,7 @@ Replace this block with actual valid, formatted request JSON from the agreed con
 }
 ```
 
-Where Postman reproduction is supplied, link the actual collection/environment and instructions for saving returned IDs. Do not claim a Postman execution unless it occurred. Record actual method/results separately per run and keep browser actions in the UI suite.
+Where Postman reproduction is supplied, link the actual collection/environment and instructions for saving returned IDs. Do not claim a Postman execution unless it occurred. Columns follow the [standard test-case table](../../Quality%20assurance/test-case-table.md); Actual result and Status stay Not run in the suite. Record actual method/results separately per run and keep browser actions in the UI suite.
 
 ## Design and coverage links
 
