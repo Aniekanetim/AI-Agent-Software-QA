@@ -21,11 +21,13 @@ Check prerequisites, consumers, shared components and relevant indirect dependen
 | Case / charter and condition IDs | Action and expected outcome | Why selected / affected connection | Method, data and execution bounds |
 | --- | --- | --- | --- |
 
+This table records why each check follows from the change. Present the cases themselves to the reviewer in the [standard test-case table](../../QA/Quality%20assurance/test-case-table.md), using the same case IDs.
+
 Consider meaningful positive, negative, edge and exploratory checks across the task's quality objectives. Explain unchanged areas and excluded checks with rationale, residual risk and any owner decision required. Keep prepared tests distinct from actually exercised coverage. Link canonical suites/data/configuration rather than duplicate them.
 
 ## Human review and corrections
 
-Present the full self-contained briefing in the conversation: changed behavior, each proposed check/pass criterion, rationale, alternatives, uncertainty and exact next authorization. Ask for the actual scoped decision. A map diagram or path list alone is insufficient. Capture accuracy, intended-policy confirmation and execution approval remain separate.
+Present the full self-contained briefing in the conversation: changed behavior, each proposed case in the [standard test-case table](../../QA/Quality%20assurance/test-case-table.md), rationale, alternatives, uncertainty and exact next authorization. Ask for the actual scoped decision. A map diagram or path list alone is insufficient. Capture accuracy, intended-policy confirmation and execution approval remain separate.
 
 | Date / original question or proposal | Actual response and source | Correction / responsible intent owner | Source/map/test revision and affected next gate |
 | --- | --- | --- | --- |

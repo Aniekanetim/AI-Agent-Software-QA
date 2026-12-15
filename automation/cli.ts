@@ -37,6 +37,7 @@ import { assessData, type DataPreparation } from './data/preparation.js';
 import { datasetDirectory, inspectDatasets, type DatasetIndex } from './data/datasets.js';
 import { preflightLocalData, prepareLocalCase } from './data/local.js';
 import * as caseExecution from './execution/cases.js';
+import * as caseTable from './execution/table.js';
 import { inspectSource, type SourceFormat } from './data/source-inspection.js';
 import { dataStatus, listIntake, noteCandidate, previewIntake, registerIntake, type CandidateRequest, type IntakeRequest } from './data/intake.js';
 import * as chromeConfig from './chrome-devtools/config.js';
@@ -81,7 +82,7 @@ async function currentPr(repository: string, number: number) {
 }
 const help = {
   'company-context': 'status | discover [--input] | inspect --connection [--input] | channels --connection [--previous] [--budget] --source | import-host-catalog --input | catalog-job --operation | catalog-jobs --connection | recover-catalog --operation --source | prepare-boundary/prepare-release/prepare-fix/prepare-disposition --input | preview/apply --input | recover --operation | refresh --binding [--budget] | resume --job [--retry-failures] | recover-refresh --job --source | job --job | import-host-page --input | sources --binding | claim/analyze/bind-basis/verify-basis/impact/equivalent/reconcile-source/source-link/import-link/join/disconnect/schedule --input : selected read access supplies context, not test or posting authority',
-  cases: 'validate --input | start --input | next --input | observe --input | reconcile-runner --input | status --id | finish --id',
+  cases: 'validate --input | start --input | next --input | observe --input | reconcile-runner --input | status --id | finish --id | table --input (planned batch) | table --id (execution) : prints the standard review table',
   regression: 'register --input | approve-plan --input | status --fix | retain-results --input | record-review --input | release --input',
   release: 'library --input | scope --input | preview-scope --input | bind-scope --input | invalidate-scope --input | retain-run --input | runs --input | assess --input | record-assessment --input | verify-assessment --input | route [--ticket-url]',
   attention: 'status | proposal/configure --input | record --input | list --recipient [--offset N --limit N --snapshot hash --all] | index | update-index --input | preview --recipient --notifier [--at ISO] | reserve --input | preflight --id --notifier | receipt --input | respond --input : optional blocker reminders; no task execution, lifecycle move or approval',
@@ -174,6 +175,12 @@ async function main() {
     else if (action === 'reconcile-runner') output(caseExecution.reconcileCaseRunner(root, input()));
     else if (action === 'status') output(caseExecution.inspectCases(root, option('id')));
     else if (action === 'finish') { requireLocalSource(root); output(caseExecution.finishCases(root, option('id'))); }
+    else if (action === 'table') {
+      const rows = options.has('id') ? caseTable.executedCaseTable(root, option('id')) : caseTable.plannedCaseTable(root, input());
+      const markdown = caseTable.renderCaseTable(rows);
+      store.assertNonsecret(markdown);
+      process.stdout.write(markdown);
+    }
     else throw new Error('Run cases help to see the available commands.');
     return;
   }

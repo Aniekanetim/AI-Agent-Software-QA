@@ -13,9 +13,11 @@
 | Test data identity / controls | <isolated data, relevant fixture/fault control> |
 | Tool configuration | <actual browser/client/runtime, workers/retries/workload where relevant> |
 
-| TC ID | Scenario | Test case | Preconditions | Steps | Test data | Expected result | Actual result | Status |
+| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | <stable ID> | <high-level behavior> | <specific check> | <starting state> | 1. <channel-specific action><br>2. <checkpoint> | <relevant exact inputs or formatted payload reference> | <unchanged applicable expectation> | <what was actually observed, with relevant values/record IDs> | <Not run / Pass / Fail / Blocked / Partial> |
+
+Columns follow the [standard test-case table](../../Quality%20assurance/test-case-table.md). `npm run qa -- cases table --id <execution ID>` prints this table from a case execution.
 
 ## Findings and limits
 

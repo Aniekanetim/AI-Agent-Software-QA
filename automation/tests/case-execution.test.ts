@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { caseResult, claimCaseCheckpoint, finishCases, inspectCases, observeCheckpoint, prepareCheckpoint, reconcileCaseRunner, runApprovedCases, startCases, verifyCaseAuthorization, verifyCaseCheckpoint, type CaseDefinition } from '../execution/cases.js';
+import { executedCaseTable, plannedCaseTable, renderCaseTable } from '../execution/table.js';
 import { recordAssessment, retainRun, verifyAssessment } from '../release/round.js';
 import { releaseFixture } from './release-fixture.js';
 import { pinned } from '../release/library.js';
@@ -351,4 +352,38 @@ test('applied runner state survives repeated interruptions and never dispatches 
     assert.equal(calls, 1);
     assert.equal(caseResult(f.root, receipt, 'first', { ...first, target: f.base.target, outcome: 'Pass' }, true).design.id, 'first');
   }
+});
+
+test('the standard review table shows planned cases as Not run and executed cases with actual results', async () => {
+  const f = fixture();
+  const steps = [{ id: 'precondition', action: 'Open the saved routes page', expected: 'Signed in as reviewer; one saved route exists' },
+    { id: 'submit', action: 'Choose the saved route and select Deliver', expected: 'Delivery uses the saved route' },
+    { id: 'confirm', action: 'Open delivery history', expected: 'History shows the route | with its name' }];
+  const described: CaseDefinition[] = [
+    { ...f.cases[0]!, scenario: 'Deliver a handoff', testCase: 'Saved route is used', testData: 'Route "R-1"\nAccount qa-01', checkpoints: steps },
+    { ...f.cases[3]! },
+  ];
+  const approval = f.authorize(described, 'table');
+  const planned = renderCaseTable(plannedCaseTable(f.root, approval.batch));
+  const lines = planned.trim().split('\n');
+  assert.equal(lines[0], '| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |');
+  assert.equal(lines.length, 4);
+  assert.equal(lines[2], '| first | Deliver a handoff | Saved route is used | Signed in as reviewer; one saved route exists | ' +
+    '1. Choose the saved route and select Deliver<br>2. Open delivery history | Route "R-1"<br>Account qa-01 | ' +
+    '1. Delivery uses the saved route<br>2. History shows the route \\| with its name | Not run | Not run |');
+  assert.match(lines[3]!, /^\| independent \| reporting-list \| independent-check \| Role and state match \| 1\. Perform reviewed action \|  \| Approved outcome occurs \| Not run \| Not run \|$/);
+
+  startCases(f.root, { ...approval, id: 'table', target: f.base.targetEvidence });
+  await runApprovedCases(f.root, 'table', { target: () => f.base.targetEvidence, execute: step => step.caseId === 'first'
+    ? { ...f.observation, outcome: step.checkpoint.id === 'confirm' ? 'deviation' : 'matched',
+      ...(step.checkpoint.id === 'confirm' ? { actual: 'History shows the default route' } : {}) }
+    : { ...f.observation, outcome: step.checkpoint.id === 'precondition' ? 'invalid' : 'matched' } });
+  const executed = executedCaseTable(f.root, 'table');
+  assert.deepEqual(executed.map(row => row.status), ['Fail', 'Blocked']);
+  assert.deepEqual(executed[0]!.actual, [`Matched the expected result (evidence: ${f.observation.evidence[0]!.path})`,
+    `History shows the default route (evidence: ${f.observation.evidence[0]!.path})`]);
+  assert.match(executed[1]!.actual[0]!, /^Precondition: Test conditions were not valid/);
+  assert.throws(() => observeCheckpoint(f.root, { ...f.observation, id: 'table', caseId: 'first', checkpoint: 'confirm', outcome: 'matched', actual: ' ' }), /Actual result/);
+  const blank = f.authorize([{ ...f.cases[0]!, scenario: '' }], 'blank-scenario');
+  assert.throws(() => plannedCaseTable(f.root, blank.batch), /Scenario/);
 });

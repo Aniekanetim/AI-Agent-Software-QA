@@ -2,7 +2,7 @@
 
 A portable workflow for an AI QA agent to join a project, build product understanding and perform assigned QA work with human review. Guided onboarding prepares context, tools and access. Product Discovery learns how an application behaves. QA evaluates assigned work against an agreed test basis, investigates findings and proposes readiness. Humans maintain the product baseline and own scoped decisions; developers fix or refute reported defects.
 
-**Package version:** 1.16.4 — updated 29 November 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
+**Package version:** 1.17.0 — updated 10 December 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
 
 **Read in this order:** [SETUP.md](SETUP.md) to prepare a copy, [AGENTS.md](AGENTS.md) for the rules the agent follows, then [how the pieces work together](#how-the-pieces-work-together). Package history is in [package notes](docs/package-notes.md).
 
@@ -88,6 +88,8 @@ The included context and record files are templates, not project requirements, r
 ## Task sources, execution and company context
 
 Choose a [task source](automation/task-source/README.md) during onboarding or in Settings. The local QA folders are available by default. Jira, ClickUp, Linear and Asana adapters are available for sandbox verification.
+
+Reviews show cases in a [standard test-case table](QA/Quality%20assurance/test-case-table.md) — Test ID, Scenario, Test case, Preconditions, Steps to reproduce, Test data, Expected result, Actual result and Status — so the QA engineer sees exactly what was tested and what comes next.
 
 One human decision authorizes a reviewed batch. The [case execution workflow](automation/execution/README.md) verifies starting conditions and checkpoints as cases run and retains evidence for the verdicts.
 

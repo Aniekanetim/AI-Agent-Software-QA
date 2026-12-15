@@ -17,10 +17,13 @@ State the user/business risk, in-scope behavior, exclusions, entry/exit criteria
 
 ## Proposed checks
 
-| Case / check | Action or condition | Observable pass criterion | Why selected / requirement | Method |
-| --- | --- | --- | --- | --- |
+| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <stable ID> | <feature or behavior> | <specific check> | <starting state> | 1. <action><br>2. <action> | <exact inputs/accounts> | <observable outcome from the test basis> | Not run | Not run |
 
-Link the actual suites for concrete inputs and numbered steps. Distinguish technical preparation from the action being tested. Non-functional work needs named criteria, workload/measurement or inspection method, and limits.
+**Why these cases:** <why they were selected over alternatives, the requirement or risk each covers, and what is deliberately excluded>. **Method:** <tool or runner per case where it matters>.
+
+Use the [standard test-case table](../test-case-table.md) column rules. Link the actual suites for concrete inputs and numbered steps. Distinguish technical preparation from the action being tested. Non-functional work needs named criteria, workload/measurement or inspection method, and limits.
 
 ## Readiness and execution bounds
 

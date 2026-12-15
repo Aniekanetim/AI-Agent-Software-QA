@@ -59,6 +59,10 @@ export interface CaseDefinition {
   dependsOn: string[];
   prerequisiteKeys?: string[];
   checkpoints: Checkpoint[];
+  /** Optional review-table wording; see QA/Quality assurance/test-case-table.md. */
+  scenario?: string;
+  testCase?: string;
+  testData?: string;
 }
 interface Batch {
   schemaVersion: 1;
@@ -96,6 +100,8 @@ export interface CheckpointObservation {
   issue?: string;
   detail?: string;
   prerequisite?: string;
+  /** Plain-language description of what was actually observed, shown as the table's Actual result. */
+  actual?: string;
 }
 interface Attempt {
   caseId: string;
@@ -350,6 +356,9 @@ export function readCaseBatch(root: string, ref: Evidence) {
     names(item.criteria, 'case criteria');
     names(item.dependsOn, 'prerequisite cases', true);
     if (item.prerequisiteKeys) names(item.prerequisiteKeys, 'shared prerequisite IDs');
+    for (const [field, label] of [['scenario', 'Scenario'], ['testCase', 'Test case'], ['testData', 'Test data']] as const) {
+      if (item[field] !== undefined) requireText(item[field], label);
+    }
     const flow = flows.get(item.flowId);
     if (!flow || item.criteria.some(id => !flow.criteria.includes(id))) throw new Error(`Link applicable criteria and flow for case ${item.id}.`);
     const checkpoints = indexById(item.checkpoints, 'checkpoint');
@@ -744,6 +753,7 @@ export function prepareCheckpoint(root: string, request: { id: string; caseId: s
 export function observeCheckpoint(root: string, request: CheckpointObservation & { id: string; caseId: string; checkpoint: string }) {
   const { id, caseId, checkpoint, ...observation } = request;
   requireText(observation.source, 'Actual checkpoint observation');
+  if (observation.actual !== undefined) requireText(observation.actual, 'Actual result');
   if (!['matched', 'deviation', 'invalid', 'needsReview', 'interrupted'].includes(observation.outcome) ||
       !Array.isArray(observation.evidence) || !observation.evidence.length) throw new Error('Retain evidence for the actual checkpoint outcome.');
   for (const ref of observation.evidence) verifyEvidence(root, ref);
