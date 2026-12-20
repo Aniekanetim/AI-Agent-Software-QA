@@ -37,6 +37,7 @@ import { assessData, type DataPreparation } from './data/preparation.js';
 import { datasetDirectory, inspectDatasets, type DatasetIndex } from './data/datasets.js';
 import { preflightLocalData, prepareLocalCase } from './data/local.js';
 import * as caseExecution from './execution/cases.js';
+import * as pcqa from './pcqa/index.js';
 import * as projectImage from './image/image.js';
 import * as caseTable from './execution/table.js';
 import { inspectSource, type SourceFormat } from './data/source-inspection.js';
@@ -83,6 +84,7 @@ async function currentPr(repository: string, number: number) {
 }
 const help = {
   'company-context': 'status | discover [--input] | inspect --connection [--input] | channels --connection [--previous] [--budget] --source | import-host-catalog --input | catalog-job --operation | catalog-jobs --connection | recover-catalog --operation --source | prepare-boundary/prepare-release/prepare-fix/prepare-disposition --input | preview/apply --input | recover --operation | refresh --binding [--budget] | resume --job [--retry-failures] | recover-refresh --job --source | job --job | import-host-page --input | sources --binding | claim/analyze/bind-basis/verify-basis/impact/equivalent/reconcile-source/source-link/import-link/join/disconnect/schedule --input : selected read access supplies context, not test or posting authority',
+  pcqa: 'status | report | configure --input | pause | resume | disable | scan | worker | tick | event --input | change/task/summary --id | question/plan --id --input | baseline/answer/correct/defer/resume-change/reopen/confirm/dismiss/no-test/priority/approve/link/reconcile/settle-discovery/ack/delivery/recover --input',
   image: 'keygen | setup --repository owner/name [--include-host] [--every 1h|4h|6h|12h|1d|2d|7d|manual] | snapshot | schedule --every <timing> | status | restore --target <no-checkout-clone> [--restore-host] : encrypted image of this whole project',
   cases: 'validate --input | start --input | next --input | observe --input | reconcile-runner --input | status --id | finish --id | table --input (planned batch) | table --id (execution) : prints the standard review table',
   regression: 'register --input | approve-plan --input | status --fix | retain-results --input | record-review --input | release --input',
@@ -111,6 +113,7 @@ async function main() {
   if (Object.hasOwn(help, area) && (action === 'help' || options.has('help') || (!action && area !== 'evidence'))) {
     output({ area, commands: help[area as keyof typeof help] }); return;
   }
+  if (area === 'pcqa') { output(await pcqa.command(root, action!, input, options)); return; }
   if (area === 'evidence') { output(store.evidence(root, option('path'), options.get('pointer'))); return; }
   if (area === 'company-context') {
     if (action === 'status') output({ ...companyStore.status(root), pendingCatalogs: pendingCatalogs(root), schedule: (() => { try { return refreshSchedule(root); } catch { return { issue: 'Refresh schedule record needs reconciliation; preserve it and inspect the actual scheduler.' }; } })() });

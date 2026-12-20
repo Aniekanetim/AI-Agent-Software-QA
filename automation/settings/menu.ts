@@ -28,9 +28,12 @@ const existingAreas = [
 const taskSource = { id: 'taskSource', label: 'Task source', files: [sourcePath], stage: 'operation' } as const;
 const testData = { id: 'testData', label: 'Test data and datasets', files: [], stage: 'operation' } as const;
 const companyContext = { id: 'companyContext', label: 'Company context', files: [companySettingsPath], stage: 'understanding' } as const;
+import { read as pcqaState } from '../pcqa/model.js';
+import { status as pcqaStatus } from '../pcqa/index.js';
+const pcqa = { id: 'pcqa', label: 'Proactive Continuous QA', files: [], stage: 'operation' } as const;
 const projectImage = { id: 'projectImage', label: 'Project image', files: ['.local/image/config.json'], stage: 'operation' } as const;
-export const areas = [...existingAreas, taskSource, testData, companyContext, projectImage] as const;
-const menuChoices = [...existingAreas, { id: 'close', label: 'Close settings' }, taskSource, testData, companyContext, projectImage] as const;
+export const areas = [...existingAreas, taskSource, testData, companyContext, projectImage, pcqa] as const;
+const menuChoices = [...existingAreas, { id: 'close', label: 'Close settings' }, taskSource, testData, companyContext, projectImage, pcqa] as const;
 interface NotificationRecovery { questionId: string; preferencesPath: string; preferencesRevision: string | null; recordedAt: string; action: 'leftWithoutUpdatingNotificationEdit' }
 interface Menu { schemaVersion: 1; open: boolean; area: string | null; questionId: string | null; source: string | null; questionKind?: 'attention' | 'companyContext'; notificationRecoveryHistory?: NotificationRecovery[]; companyRecoveryHistory?: { questionId: string; recordedAt: string }[] }
 const path = '.local/settings-menu.json';
@@ -78,6 +81,7 @@ export function showMenu(root: string) {
   return { action: menu.open ? (area ? 'editArea' : 'chooseArea') : 'closed', area: area?.label ?? null,
     choices: area ? ['Back', 'Cancel this edit', 'Close settings'] : menuChoices.map(({ id, label }) => ({ id, label })),
     current,
+    ...(menu.open && area?.id === 'pcqa' ? { pcqa: pcqaStatus(pcqaState(root)), actions: ['Configure PCQA', 'Pause', 'Resume', 'Disable', 'Inspect now', 'Review changes'] } : {}),
     ...(menu.open && area?.id === 'testData' ? { testData: dataStatus(root) } : {}),
     ...(menu.open && area?.id === 'companyContext' ? { companyContext: { provider: 'slack', ...companyStatus(root) }, pendingCatalogs: (() => { try { return pendingCatalogs(root); } catch { return { issue: 'Inspect retained catalogs; Back and Close remain available.' }; } })(), companySchedule: (() => { try { return refreshSchedule(root); } catch { return { issue: 'The refresh schedule needs reconciliation; other Settings remain available.' }; } })(), actions: ['Inspect Slack connection', 'Add or remove channels', 'Refresh catalog/history', 'Inspect unfinished catalogs', 'Directory access', 'Freshness and schedule', 'Disconnect'] } : {}),
     ...(menu.open && area?.id === 'browser' ? {
