@@ -1,7 +1,9 @@
+import { recoveryKey, stageEncrypted, unpack } from './encryption.js';
+export { generateKey } from './encryption.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, chmodSync } from 'node:fs';
 import { homedir, platform, arch } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { realpathSync } from 'node:fs';
 import { digest, load, requireText, revision, save, withLock } from '../shared/store.js';
 import { validateRepository } from '../github/github.js';
@@ -21,7 +23,7 @@ export const gitDirPath = '.local/image-git';
 /** Rebuilt on restore instead of copied: platform-specific installs, caches and this image's own Git store. */
 export const rebuilt = ['node_modules', gitDirPath, '.local/build', '.local/browsers', '.local/chrome-for-testing',
   '.local/tools/github-cli', '.local/npm-cache', '.local/locks'] as const;
-export const githubFileLimit = 100 * 1024 * 1024;
+export const githubFileLimit = 100 * 1024 * 1024 - 28;
 
 export interface ImageConfig {
   schemaVersion: 1;
@@ -29,6 +31,7 @@ export interface ImageConfig {
   remote: string;
   schedule: Schedule;
   hostFiles: string[];
+  hostOptIn?: boolean;
   setupAt: string;
 }
 export interface Manifest {
@@ -164,29 +167,35 @@ function writeManifest(root: string, config: ImageConfig, skipped: Manifest['ski
 }
 
 /** Take a snapshot of the whole project and push it to the private image repository. */
-export function snapshot(root: string, options: { push?: boolean; waitMs?: number; limit?: number; now?: Date } = {}) {
+export function snapshot(root: string, options: { gh?: Exec; push?: boolean; waitMs?: number; limit?: number; now?: Date } = {}) {
   const config = requireConfig(root);
+  const key = recoveryKey(root);
   waitForWriters(root, options.waitMs ?? 60_000);
   return withLock(root, 'project-image', () => {
     prepareGitDir(root);
+    if (config.hostFiles.length && !config.hostOptIn) throw new Error('Run image setup again to confirm host configuration access.');
     const { skipped } = imageFiles(root, options.limit);
     const manifest = writeManifest(root, config, skipped);
     const all = imageFiles(root, options.limit).files;
-    const tracked = git(root, ['ls-files', '-z']).stdout.split('\0').filter(Boolean);
-    const present = new Set(all), removed = tracked.filter(path => !present.has(path));
-    const list = resolve(root, gitDirPath, 'qa-pathspec');
-    if (removed.length) {
-      writeFileSync(list, removed.join('\0'));
-      checked(git(root, ['rm', '-q', '--cached', '--ignore-unmatch', `--pathspec-from-file=${list}`, '--pathspec-file-nul']), 'Removing deleted files from the image');
-    }
-    writeFileSync(list, all.join('\0'));
-    checked(git(root, ['add', '-f', `--pathspec-from-file=${list}`, '--pathspec-file-nul']), 'Adding project files to the image');
+    const hasHead = git(root, ['rev-parse', '-q', '--verify', 'HEAD']).code === 0;
+    stageEncrypted(root, resolve(root, gitDirPath), all, key, hasHead);
     const changed = git(root, ['diff', '--cached', '--quiet']).code !== 0 || git(root, ['rev-parse', '-q', '--verify', 'HEAD']).code !== 0;
     const at = (options.now ?? new Date()).toISOString();
     if (changed) checked(git(root, ['commit', '-q', '--allow-empty', '-m', `Snapshot ${at}`]), 'Recording the snapshot');
     const commit = checked(git(root, ['rev-parse', 'HEAD']), 'Reading the snapshot').trim();
     let pushed = false;
-    if (options.push !== false) { checked(git(root, ['push', '-q', 'origin', 'HEAD:refs/heads/main']), 'Pushing the snapshot'); pushed = true; }
+    if (options.push !== false) {
+      const destination = checked(git(root, ['remote', 'get-url', '--push', '--all', 'origin']), 'Checking the image destination').trim();
+      if (destination !== config.remote) throw new Error('The image destination changed. Check the configured repository.');
+      if (!isAbsolute(destination)) {
+        validateRepository(config.repository);
+        if (!options.gh) throw new Error('Verify the private image repository before pushing.');
+        const view = JSON.parse(checked(options.gh('gh', ['repo', 'view', config.repository, '--json', 'isPrivate,url']), 'Checking image privacy'));
+        if (view.isPrivate !== true || view.url + '.git' !== destination) throw new Error('Expected the configured private image repository. Snapshot not pushed.');
+      }
+      checked(git(root, ['push', '-q', 'origin', 'HEAD:refs/heads/main']), 'Pushing the snapshot');
+      pushed = true;
+    }
     return { changed, commit, at, files: all.length, skipped: manifest.skipped, pushed };
   });
 }
@@ -195,6 +204,7 @@ export function snapshot(root: string, options: { push?: boolean; waitMs?: numbe
 export function setup(root: string, request: { repository: string; remote?: string; schedule?: Schedule; gh?: Exec; push?: boolean;
   scheduler?: Exec; hostFiles?: string[]; now?: Date }) {
   validateRepository(request.repository);
+  recoveryKey(root);
   let remote = request.remote;
   if (!remote) {
     const gh = request.gh;
@@ -213,9 +223,9 @@ export function setup(root: string, request: { repository: string; remote?: stri
   checked(exec('git', ['--git-dir', dir, 'remote', 'add', 'origin', remote]), 'Connecting the image repository');
   const prior = readConfig(root);
   const config: ImageConfig = { schemaVersion: 1, repository: request.repository, remote, schedule: request.schedule ?? prior?.schedule ?? 'manual',
-    hostFiles: request.hostFiles ?? detectHostFiles(root), setupAt: (request.now ?? new Date()).toISOString() };
+    hostFiles: request.hostFiles ?? [], hostOptIn: Boolean(request.hostFiles?.length), setupAt: (request.now ?? new Date()).toISOString() };
   save(root, configPath, config, revision(root, configPath));
-  const first = snapshot(root, { push: request.push, now: request.now });
+  const first = snapshot(root, { gh: request.gh, push: request.push, now: request.now });
   const scheduled = config.schedule !== 'manual' ? applySchedule(root, config.schedule, request.scheduler) : null;
   return { config, snapshot: first, scheduled };
 }
@@ -290,17 +300,14 @@ export function machineSteps(manifest: Manifest): MachineStep[] {
 }
 
 /** Restore a cloned image in place: move its Git store aside, verify files, rebuild machine state. */
-export function restore(root: string, options: { runStep?: (step: MachineStep) => ExecResult; installChrome?: () => ExecResult; scheduler?: Exec; now?: Date } = {}) {
+export function restore(root: string, options: { restoreHost?: boolean; runStep?: (step: MachineStep) => ExecResult; installChrome?: () => ExecResult; scheduler?: Exec; now?: Date } = {}) {
   const clone = resolve(root, '.git'), store = resolve(root, gitDirPath);
   if (existsSync(store)) throw new Error('This project already has an image store; it is either the original or already restored.');
   if (!existsSync(resolve(clone, 'HEAD'))) throw new Error('Run restore inside a fresh clone of the private image repository.');
+  unpack(root, clone, recoveryKey(root));
   if (!existsSync(resolve(root, configPath)) || !existsSync(resolve(root, manifestPath))) throw new Error('This folder is not a project image clone.');
   renameSync(clone, store);
   prepareGitDir(root);
-  // A clone may convert line endings on checkout; rewrite every file from the image byte for byte.
-  checked(git(root, ['checkout-index', '-f', '-a']), 'Writing the image files');
-  const changedFiles = git(root, ['status', '--porcelain', '--untracked-files=no']).stdout.trim();
-  if (changedFiles) throw new Error(`The restored files differ from the image: ${changedFiles.slice(0, 400)}`);
   const manifest = JSON.parse(readFileSync(resolve(root, manifestPath), 'utf8')) as Manifest;
   const warnings: string[] = [];
   const newRoot = realpathSync(root);
@@ -320,7 +327,7 @@ export function restore(root: string, options: { runStep?: (step: MachineStep) =
     } else if (remote) warnings.push(`The project's own commit ${commit} was not found at ${remote}.`);
   }
 
-  const hostFiles = manifest.hostFiles.map(entry => {
+  const hostFiles = (options.restoreHost ? manifest.hostFiles : []).map(entry => {
     const target = fromHome(entry.path);
     let content = readFileSync(resolve(root, entry.stored), 'utf8');
     for (const [from, to] of [[manifest.source.root, newRoot], [manifest.source.root.replace(/\\/g, '/'), newRoot.replace(/\\/g, '/')],
@@ -335,14 +342,14 @@ export function restore(root: string, options: { runStep?: (step: MachineStep) =
     return { path: entry.path, backup };
   });
 
-  const runStep = options.runStep ?? ((step: MachineStep) => exec(process.execPath, [resolve(root, '.local/build/automation/cli.js'), ...step.args], { cwd: root }));
+  const runStep = options.runStep ?? ((step: MachineStep) => exec(process.execPath, [process.argv[1]!, '--root', root, ...step.args], { cwd: root }));
   const steps = machineSteps(manifest).map(step => {
     const result = runStep(step);
     if (result.code !== 0) warnings.push(`${step.args.join(' ')} did not complete: ${(result.stderr || result.stdout).trim().slice(0, 300)}`);
     return { id: step.id, ok: result.code === 0 };
   });
   if (manifest.installed.chromeForTesting) {
-    const result = (options.installChrome ?? (() => exec(process.execPath, [resolve(root, '.local/build/automation/chrome-devtools/install-fixture-browser.js')], { cwd: root })))();
+    const result = (options.installChrome ?? (() => exec(process.execPath, [resolve(dirname(process.argv[1]!), 'chrome-devtools/install-fixture-browser.js')], { cwd: root })))();
     steps.push({ id: 'chromeForTesting', ok: result.code === 0 });
     if (result.code !== 0) warnings.push('The pinned Chrome for Testing browser did not reinstall.');
   }

@@ -12,7 +12,7 @@ Preserve a destination project's existing instructions and records when merging.
 
 ## The same project on another machine
 
-If the project keeps a [project image](../automation/image/README.md), restore it: clone the private image repository, run `npm ci --ignore-scripts --cache .local/npm-cache`, then `npm run qa -- image restore`. Everything comes back as it was, including `.local/` state, settings, approvals, `.env` files and sign-in sessions; restore reinstalls the pinned tools, re-runs the tool and browser checks, re-creates the snapshot schedule and leaves onboarding complete. The steps below are the manual fallback for a project without an image.
+Follow the [encrypted project image recovery instructions](../automation/image/README.md) from a trusted checkout with the original recovery key. Verify the snapshot commit and access before resuming. Otherwise use the manual steps below.
 
 Transfer project-specific QA files, both context stores, discovery requests, tickets, test sources and relevant sanitized evidence. Preserve IDs, source/entry versions, conversations, decisions, results and links. Keep human-baseline and AI-knowledge ownership separate. Shared records must describe the resumption checkpoint without the former machine's chat.
 

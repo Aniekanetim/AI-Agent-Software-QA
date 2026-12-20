@@ -4,7 +4,7 @@ A portable workflow for an AI QA agent to join a project, build product understa
 
 **Package version:** 1.18.0 — updated 10 December 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
 
-**Project image:** keep the whole project, secrets included, in your private GitHub repository and restore it on any machine without onboarding again. See [project image](automation/image/README.md).
+**Project image** — [Back up and recover the project](automation/image/README.md) using encrypted snapshots in a private GitHub repository. Store the recovery key separately.
 
 **Read in this order:** [SETUP.md](SETUP.md) to prepare a copy, [AGENTS.md](AGENTS.md) for the rules the agent follows, then [how the pieces work together](#how-the-pieces-work-together). Package history is in [package notes](docs/package-notes.md).
 

@@ -15,12 +15,19 @@ function put(root: string, path: string, content: string | Buffer) {
   mkdirSync(resolve(root, path, '..'), { recursive: true });
   writeFileSync(resolve(root, path), content);
 }
-function fixture() {
+function fixture(t: import('node:test').TestContext) {
   const folder = resolve('output/project-image-fixtures');
   mkdirSync(folder, { recursive: true });
   const base = mkdtempSync(resolve(folder, 'run-'));
   const root = resolve(base, 'project'), remote = resolve(base, 'image.git'), own = resolve(base, 'own.git');
   mkdirSync(root);
+  const original = process.env.QA_IMAGE_KEY_FILE;
+  t.after(() => {
+    if (original === undefined) delete process.env.QA_IMAGE_KEY_FILE;
+    else process.env.QA_IMAGE_KEY_FILE = original;
+  });
+  process.env.QA_IMAGE_KEY_FILE = resolve(base, 'recovery.key');
+  image.generateKey(root);
   git(base, 'init', '-q', '--bare', '-b', 'main', remote);
   git(base, 'init', '-q', '--bare', '-b', 'main', own);
   put(root, 'package.json', '{"name":"fixture","version":"9.9.9"}\n');
@@ -42,8 +49,8 @@ function fixture() {
   return { base, root, remote, own };
 }
 
-test('a project image snapshots everything, keeps the project repo untouched and restores byte for byte', () => {
-  const f = fixture();
+test('a project image snapshots everything, keeps the project repo untouched and restores byte for byte', t => {
+  const f = fixture(t);
   const hostFile = resolve(f.base, 'host/config.toml');
   put(f.base, 'host/config.toml', `[mcp_servers.qa]\ncwd = "${realpathSync(f.root).replace(/\\/g, '/')}"\n`);
   const ownHead = git(f.root, 'rev-parse', 'HEAD'), ownStatus = git(f.root, 'status', '--porcelain');
@@ -56,9 +63,12 @@ test('a project image snapshots everything, keeps the project repo untouched and
   assert.equal(git(f.root, 'status', '--porcelain'), ownStatus, 'the project repository is not changed by a snapshot');
 
   const stored = git(f.base, '--git-dir', f.remote, 'ls-tree', '-r', '--name-only', 'main').split('\n');
-  for (const path of ['.env', '.local/onboarding-state.json', '.local/.auth/storage-state.json', 'docs/notes.md', '.local/image/config.json', '.local/image/manifest.json'])
-    assert(stored.includes(path), `${path} is in the image`);
-  for (const path of stored) assert(!/^(node_modules|\.local\/browsers|\.local\/image-git|\.git)\//.test(path), `${path} is rebuilt, not stored`);
+  assert(stored.includes('catalog.bin'));
+  for (const name of stored) {
+    assert.match(name, /^(catalog\.bin|[a-f0-9]{64})$/);
+    const data = git(f.base, '--git-dir', f.remote, 'show', 'main:' + name);
+    assert.doesNotMatch(data, /secret-value|storage-state|API_TOKEN|config.toml/);
+  }
 
   assert.equal(image.snapshot(f.root).changed, false, 'an unchanged project makes no new snapshot');
   put(f.root, 'large.bin', Buffer.alloc(2048));
@@ -73,9 +83,14 @@ test('a project image snapshots everything, keeps the project repo untouched and
   assert(!names.includes('gone.txt') && !names.includes('large.bin'));
 
   const target = resolve(f.base, 'restored');
-  git(f.base, '-c', 'core.autocrlf=true', 'clone', '-q', f.remote, target);
+  git(f.base, '-c', 'core.autocrlf=true', 'clone', '--no-checkout', '-q', f.remote, target);
+  const key = readFileSync(process.env.QA_IMAGE_KEY_FILE!);
+  writeFileSync(process.env.QA_IMAGE_KEY_FILE!, Buffer.alloc(32));
+  assert.throws(() => image.restore(target), /authentication failed/);
+  assert(!existsSync(resolve(target, '.env')));
+  writeFileSync(process.env.QA_IMAGE_KEY_FILE!, key);
   const steps: string[][] = [];
-  const result = image.restore(target, { runStep: step => { steps.push(step.args); return { code: 0, stdout: '', stderr: '' }; } });
+  const result = image.restore(target, { restoreHost: true, runStep: step => { steps.push(step.args); return { code: 0, stdout: '', stderr: '' }; } });
   assert.deepEqual(result.warnings, []);
   for (const path of ['.env', '.local/onboarding-state.json', '.local/.auth/storage-state.json', 'docs/notes.md', 'package.json'])
     assert.deepEqual(readFileSync(resolve(target, path)), readFileSync(resolve(f.root, path)), `${path} is restored byte for byte`);
@@ -90,8 +105,8 @@ test('a project image snapshots everything, keeps the project repo untouched and
   assert.throws(() => image.restore(target), /already has an image store/);
 });
 
-test('snapshot timing maps each choice to the computer scheduler', () => {
-  const f = fixture();
+test('snapshot timing maps each choice to the computer scheduler', t => {
+  const f = fixture(t);
   image.setup(f.root, { repository: 'owner/timing', remote: f.remote, push: false, hostFiles: [] });
   const win = (every: image.Schedule) => image.schedulerPlan(f.root, every, 'win32')[0]!;
   assert.deepEqual(win('4h').args.slice(4, 8), ['/SC', 'HOURLY', '/MO', '4']);
@@ -113,8 +128,8 @@ test('snapshot timing maps each choice to the computer scheduler', () => {
   assert.match(calls[0]!, /^schtasks \/Create \/F \/TN QA project image [0-9a-f]{8} \/SC HOURLY \/MO 6 \/TR /);
 });
 
-test('image setup creates a private repository and refuses a public one', () => {
-  const f = fixture(), calls: string[] = [];
+test('image setup creates a private repository and refuses a public one', t => {
+  const f = fixture(t), calls: string[] = [];
   const gh = (isPrivate: boolean, exists: boolean): image.Exec => (_command, args) => {
     calls.push(args.join(' '));
     if (args[0] === 'repo' && args[1] === 'view' && args[3] === '--json' && args[4] === 'name') return { code: exists ? 0 : 1, stdout: '', stderr: '' };
@@ -126,6 +141,31 @@ test('image setup creates a private repository and refuses a public one', () => 
   assert(calls.includes('repo create owner/image --private'));
   assert(calls.includes('auth setup-git'));
   assert.equal(result.config.remote, 'https://github.com/owner/image.git');
+  assert.deepEqual(result.config.hostFiles, []);
+  assert.throws(() => image.snapshot(f.root, { gh: gh(false, true) }), /private image repository/);
   assert.throws(() => image.setup(f.root, { repository: 'not a repo', gh: gh(true, true) }), /owner\/repository/);
   assert(areas.some(area => area.id === 'projectImage' && area.label === 'Project image'));
+});
+
+test('image rejects missing or in-project keys and tampered ciphertext', t => {
+  const f = fixture(t);
+  const key = process.env.QA_IMAGE_KEY_FILE!;
+  const setup = () => image.setup(f.root, { repository: 'owner/image', remote: f.remote });
+  process.env.QA_IMAGE_KEY_FILE = resolve(f.root, 'unsafe.key');
+  assert.throws(() => image.generateKey(f.root), /outside the project/);
+  assert.throws(setup, /Missing recovery key/);
+  assert(!existsSync(resolve(f.root, image.gitDirPath)));
+  process.env.QA_IMAGE_KEY_FILE = key;
+  assert.throws(() => image.generateKey(f.root), /EEXIST/);
+  setup();
+  const edit = resolve(f.base, 'edit');
+  git(f.base, 'clone', '-q', f.remote, edit);
+  const object = git(edit, 'ls-files').split('\n').find(name => /^[a-f0-9]{64}$/.test(name))!;
+  put(edit, object, 'modified');
+  git(edit, 'commit', '-am', 'Modified ciphertext');
+  const target = resolve(f.base, 'tampered');
+  git(f.base, 'clone', '--no-checkout', '-q', edit, target);
+  assert.throws(() => image.restore(target), /integrity check failed/);
+  assert(!existsSync(resolve(target, '.env')));
+  assert(!existsSync(resolve(target, image.configPath)));
 });

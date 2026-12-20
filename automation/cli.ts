@@ -83,7 +83,7 @@ async function currentPr(repository: string, number: number) {
 }
 const help = {
   'company-context': 'status | discover [--input] | inspect --connection [--input] | channels --connection [--previous] [--budget] --source | import-host-catalog --input | catalog-job --operation | catalog-jobs --connection | recover-catalog --operation --source | prepare-boundary/prepare-release/prepare-fix/prepare-disposition --input | preview/apply --input | recover --operation | refresh --binding [--budget] | resume --job [--retry-failures] | recover-refresh --job --source | job --job | import-host-page --input | sources --binding | claim/analyze/bind-basis/verify-basis/impact/equivalent/reconcile-source/source-link/import-link/join/disconnect/schedule --input : selected read access supplies context, not test or posting authority',
-  image: 'setup --repository owner/name [--every 1h|4h|6h|12h|1d|2d|7d|manual] | snapshot | schedule --every <timing> | status | restore : private restorable image of this whole project',
+  image: 'keygen | setup --repository owner/name [--include-host] [--every 1h|4h|6h|12h|1d|2d|7d|manual] | snapshot | schedule --every <timing> | status | restore --target <no-checkout-clone> [--restore-host] : encrypted image of this whole project',
   cases: 'validate --input | start --input | next --input | observe --input | reconcile-runner --input | status --id | finish --id | table --input (planned batch) | table --id (execution) : prints the standard review table',
   regression: 'register --input | approve-plan --input | status --fix | retain-results --input | record-review --input | release --input',
   release: 'library --input | scope --input | preview-scope --input | bind-scope --input | invalidate-scope --input | retain-run --input | runs --input | assess --input | record-assessment --input | verify-assessment --input | route [--ticket-url]',
@@ -160,16 +160,19 @@ async function main() {
     return;
   }
   if (area === 'image') {
+    const gh: projectImage.Exec = (_name, args, opts) => {
+      const command = registry.selectedCommand(root, 'github');
+      return projectImage.exec(command.executable, [...command.prefix, ...args], opts);
+    };
+    if (action === 'keygen') { output(projectImage.generateKey(root)); return; }
     if (action === 'setup') {
       const every = options.get('every');
       if (every !== undefined) projectImage.validateSchedule(every);
-      const command = registry.selectedCommand(root, 'github');
-      const gh: projectImage.Exec = (_name, args, opts) => projectImage.exec(command.executable, [...command.prefix, ...args], opts);
-      output(projectImage.setup(root, { repository: option('repository'), gh, schedule: every as projectImage.Schedule | undefined }));
-    } else if (action === 'snapshot') output(projectImage.snapshot(root));
+      output(projectImage.setup(root, { repository: option('repository'), gh, hostFiles: options.get('include-host') === 'true' ? projectImage.detectHostFiles(root) : [], schedule: every as projectImage.Schedule | undefined }));
+    } else if (action === 'snapshot') output(projectImage.snapshot(root, { gh }));
     else if (action === 'schedule') { const every = option('every'); projectImage.validateSchedule(every); output(projectImage.applySchedule(root, every)); }
     else if (action === 'status') output(projectImage.status(root));
-    else if (action === 'restore') output(projectImage.restore(root));
+    else if (action === 'restore') output(projectImage.restore(realpathSync(option('target')), { restoreHost: options.get('restore-host') === 'true' }));
     else throw new Error('Run image help to see the available commands.');
     return;
   }

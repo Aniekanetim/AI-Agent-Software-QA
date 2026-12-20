@@ -70,7 +70,7 @@ Ask where the project’s QA agent should pick up work. Offer **Use the local ta
 
 Establish on-demand, scheduled, events or combined operation. Reuse already supplied preferences; do not ask for them again. Discuss cadence/timezone, eligible repositories/PRs, evidence retention, reporting channels and accountable reviewers. Settings remain available after onboarding.
 
-Offer the [project image](../automation/image/README.md): a private GitHub repository holding the whole project, secrets included, so it can be restored on another machine without onboarding again. If the user wants it, ask for the repository name and how often it updates (every hour, 4 hours, 6 hours, 12 hours, daily, every 2 days, weekly or on demand only), then run `image setup`.
+Offer an [encrypted project image](../automation/image/README.md). Explain that it contains credentials and session state. Confirm a separate recovery key backup, private repository and schedule before setup. Leave host settings off unless explicitly requested.
 
 A schedule must be configured through the actual host scheduling feature after authorization. In local mode, PR polling/event intake creates or updates linked assignments without executing tests. For a live board, start from its native ticket and follow the live-board scope and build checks. A reviewed reusable regression policy can authorize matching automatic runs; brief every covered action, expected outcome and limit before that policy decision. A new policy is not approved because it was generated or saved. Preserve G3 findings decisions and G5 sign-off/handoff.
 

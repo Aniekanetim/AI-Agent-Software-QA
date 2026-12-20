@@ -4,7 +4,7 @@
 
 ## Version 1.18.0 — restorable project image
 
-A project can keep a [project image](../automation/image/README.md): the whole project folder, including `.local/` state, `.env` files, sign-in sessions and secrets, in the user's own private GitHub repository. `image setup` creates or reuses the private repository and takes the first snapshot; `image schedule` sets timed snapshots (every 1, 4, 6 or 12 hours, daily, every 2 days, weekly, or on demand only) on the computer's own scheduler; `image restore` brings the project back on another machine byte for byte, restores the project's own Git history, writes host configuration back, reinstalls pinned tools, re-runs tool and browser checks and re-creates the schedule. Onboarding reports a restored project as complete. Installed packages, downloaded browsers and CLIs are rebuilt rather than copied. Onboarding step 5 and **Settings → Project image** offer it; portability and the agent rules name the private image as the one place where secrets may be committed.
+The [project image](../automation/image/README.md) encrypts project files, paths and local state before committing to a private repository. Store the recovery key separately. Restore from a trusted checkout with a no-checkout clone. Host configuration requires explicit opt-in. This release also updates cross-spawn, hono and @hono/node-server.
 
 ## Version 1.17.0 — standard test-case tables in reviews
 
