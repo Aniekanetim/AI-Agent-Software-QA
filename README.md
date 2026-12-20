@@ -91,6 +91,8 @@ The included context and record files are templates, not project requirements, r
 
 Choose a [task source](automation/task-source/README.md) during onboarding or in Settings. The local QA folders are available by default. Jira, ClickUp, Linear and Asana adapters are available for sandbox verification.
 
+Reviews show cases in a [standard test-case table](QA/Quality%20assurance/test-case-table.md) — Test ID, Scenario, Test case, Preconditions, Steps to reproduce, Test data, Expected result, Actual result and Status — so the QA engineer sees exactly what was tested and what comes next.
+
 One human decision authorizes a reviewed batch. The [case execution workflow](automation/execution/README.md) verifies starting conditions and checkpoints as cases run and retains evidence for the verdicts.
 
 [Company context](automation/company-context/README.md) connects selected Slack channels during onboarding or **Settings → Company context**. Reuse existing access, follow company/project discussions and cite actual decisions without manual duplication. Source refresh and interpretation feed the existing case and release checks; the package includes no live Slack connection or active refresh schedule. [Slack access](automation/slack/README.md) · [Verification and limits](docs/company-context-validation.md)

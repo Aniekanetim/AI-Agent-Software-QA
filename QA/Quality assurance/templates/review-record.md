@@ -17,6 +17,13 @@
 
 Summarize the objective, itemized checks/claims, expected outcomes or evidence, rationale, alternatives, uncertainty, limits and exact next authorization. The conversational request itself must contain essential context; a link here cannot replace it.
 
+Record the cases under review in the [standard test-case table](../test-case-table.md), as presented to the reviewer:
+
+| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+**Why these cases:** <selection rationale and exclusions as briefed>.
+
 ## Focused confirmation for G3
 
 Supply exact preconditions, inputs, numbered actions and observable checkpoints to confirm the finding. Include the cause/evidence check, severity impact, priority urgency, current defect state and corrective approach. Ask for observations and an approve/reject/change/investigate/blocked response. The human need not replay the entire agent suite.

@@ -86,6 +86,7 @@ keeps the ticket in Retest while required regression evidence is pending.
 A separate regression gets a new linked Dev Todo ticket; a failed original retest returns
 the same bug to Rework after the required review. Preserve the parent blockers.
 Apply the workflow's human gates with complete conversational briefings.
+Show cases in the standard test-case table (QA/Quality assurance/test-case-table.md).
 At G5, prepare the release-notes/sign-off/handoff packet before review. Record the
 actual scoped decision, then deliver the packet/action summary through the
 authorized channel and record required receipt. Do not close pending handoff work.

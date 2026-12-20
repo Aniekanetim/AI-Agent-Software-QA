@@ -6,13 +6,13 @@
 
 **Discovery references:** <relevant OBS IDs/versions or None used; journeys inform setup, while expected behavior comes from the agreed human test basis>.
 
-| TC ID | Scenario | Test case | Preconditions | Steps | Test data | Expected result |
-| --- | --- | --- | --- | --- | --- | --- |
-| <stable ID> | <high-level behavior> | <specific behavior being checked> | <starting UI/data/account state> | 1. <browser action><br>2. <action><br>3. <observable checkpoint> | <exact relevant values> | <observable outcome and persistence/recovery where relevant> |
+| Test ID | Scenario | Test case | Preconditions | Steps to reproduce | Test data | Expected result | Actual result | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| <stable ID> | <high-level behavior> | <specific behavior being checked> | <starting UI/data/account state> | 1. <browser action><br>2. <action><br>3. <observable checkpoint> | <exact relevant values> | <observable outcome and persistence/recovery where relevant> | Not run | Not run |
 
 Use plain feature names and numbered actions. Do not assume a previously prepared example or shared chat context. Keep Postman imports and API request execution out of UI reproduction steps/preconditions. Link a separate technical setup note when data preparation is required.
 
-Record actual outcomes separately for each run/build using the result template; do not edit expected behavior to match a faulty response.
+Columns follow the [standard test-case table](../../Quality%20assurance/test-case-table.md); Actual result and Status stay Not run in the suite. Record actual outcomes separately for each run/build using the result template; do not edit expected behavior to match a faulty response.
 
 ## Design and coverage links
 
