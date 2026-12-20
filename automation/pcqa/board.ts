@@ -3,7 +3,11 @@ import { resolve } from 'node:path';
 import { boardFiles, boardRoot } from '../board/layout.js';
 import { renderCaseTable } from '../execution/table.js';
 import { requireText } from '../shared/store.js';
-import { adapter, observe, session } from './inspect.js';
+import { related, priority, matches as matchTickets } from './knowledge.js';
+import { boundaryPlan, propose, diagnose } from './reasoning.js';
+import { assertion } from './journey.js';
+import { send } from './integrations.js';
+import { adapter, observe, session, journey } from './inspect.js';
 import {
   active,
   edit,
@@ -33,11 +37,11 @@ export function table(t: Task) {
         const r = t.results.find((r) => r.attempt === t.attempt && r.index === i);
         return {
           testId: t.id + '-' + (i + 1),
-          scenario: k.regression ? 'Regression' : 'Change',
+          scenario: k.technique ?? (k.regression ? 'Regression' : 'Change'),
           testCase: k.expected,
           preconditions: k.role,
           steps: [k.operation ?? 'Inspect ' + k.route],
-          testData: k.route,
+          testData: k.route + ' ' + JSON.stringify(k.data ?? {}),
           expected: [k.expected],
           actual: r ? [r.actual] : [],
           status: r ? (r.passed ? 'Pass' : 'Fail') : 'Not run',
@@ -67,7 +71,9 @@ function ready(s: State, id: string) {
   if (t.depends.some((id) => !s.board.some((t) => t.id === id && t.status === 'closed')))
     throw Error('Dependency pending.');
   const scan = latest(s)!;
-  const keys = [x.key, ...(c.dependencies?.[x.key] ?? []), ...(t.plan?.cases.map(keyOf) ?? [])];
+  if (scan.gaps.some((g) => g.startsWith('board:') || g.startsWith('map:')))
+    throw Error('Incomplete inspection of linked evidence.');
+  const keys = [x.key, ...related(s, x.key), ...(t.plan?.cases.map(keyOf) ?? [])];
   if (scan.gaps.some((g) => keys.some((key) => g.startsWith(key + '#'))))
     throw Error('Incomplete inspection of affected workflow.');
   if (keys.some((key) => !scan.observations.some((o) => keyOf(o) === key)))
@@ -96,14 +102,36 @@ export function design(s: State, id: string, plan: Plan) {
       s.known[keyOf(k)]?.route !== k.route
     )
       throw Error('Invalid case target.');
-    if (!s.known[keyOf(k)] || !(keyOf(k) === x.key || c.dependencies?.[x.key]?.includes(keyOf(k))))
+    if (!s.known[keyOf(k)] || !(keyOf(k) === x.key || related(s, x.key).includes(keyOf(k))))
       throw Error('Outside confirmed scope.');
+    if (k.assertion) {
+      const a = k.assertion;
+      if (!['text', 'status', 'visible', 'json', 'absent'].includes(a.kind)) throw Error('Unknown assertion.');
+      requireText(a.value);
+      if (a.kind === 'json') {
+        requireText(a.path);
+        JSON.parse(a.value);
+      }
+      if (a.kind === 'visible' && !c.profiles?.[k.operation ?? '']?.steps)
+        throw Error('Select an approved browser journey.');
+    }
     if (k.operation !== undefined) {
       requireText(k.operation);
       if (!c.operations?.includes(k.operation)) throw Error('Operation not authorized.');
-    } else requireText(k.contains, 'Expected text');
+      if (k.operation === 'submit' || k.operation === 'update') throw Error('Reserved operation.');
+      const p = c.profiles?.[k.operation];
+      if (p && (keyOf(k) !== keyOf(p) || (!k.assertion && !k.contains)))
+        throw Error('Bind an assertion to the approved target.');
+      if (
+        p &&
+        Object.keys(k.data ?? {}).some((name) => !p.fields?.includes(name) || typeof k.data![name] !== 'string')
+      )
+        throw Error('Unexpected input data.');
+    } else if (!k.assertion) requireText(k.contains, 'Expected text');
     if (keyOf(k) !== x.key && k.regression !== true) throw Error('Mark regression cases.');
   }
+  if (related(s, x.key).some((key) => !plan.cases.some((k) => keyOf(k) === key && k.regression)))
+    throw Error('Cover each affected dependency.');
   t.plan = plan;
   t.status = 'ready';
   delete t.blocked;
@@ -118,9 +146,25 @@ function gate(s: State, t: Task, action: Action) {
     throw Error('Review required for ' + action);
 }
 
-async function runCheck(root: string, c: Config, k: Check, key: string, s: State) {
+async function runCheck(root: string, c: Config, k: Check, key: string, s: State, guard: () => void) {
   if (k.operation !== undefined) {
-    if (k.operation==='submit'||!c.operations?.includes(k.operation)) throw Error('Operation disabled.');
+    if (k.operation === 'submit' || !c.operations?.includes(k.operation)) throw Error('Operation disabled.');
+    const p = c.profiles?.[k.operation];
+    if (p) {
+      if (s.known[keyOf(k)]!.build) {
+        const role = c.roles.find((r) => r.id === k.role)!;
+        const ctx = await session(root, c, role);
+        try {
+          const fresh = await observe(c, role, k.route, ctx, guard);
+          if (fresh.observation.build !== s.known[keyOf(k)]!.build)
+            throw Error('Application changed. Inspect again.');
+        } finally {
+          await ctx?.browser()?.close();
+        }
+      }
+      const r = await journey(root, c, p, k, key, guard);
+      return { passed: r.passed, actual: r.reference };
+    }
     const r = await adapter(c, 'execute', { key, check: k });
     if (typeof r.passed !== 'boolean') throw Error('Missing outcome.');
     requireText(r.reference);
@@ -135,7 +179,7 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
       Object.entries(facts).filter(([key]) => !key.startsWith('workflow:'));
     if (o.build !== prior.build || hash(core(o.facts)) !== hash(core(prior.facts)))
       throw Error('Application changed. Inspect again.');
-    const passed = o.facts.status !== '404' && body.includes(k.contains!);
+    const passed = assertion(k, Number(o.facts.status), body);
     return { passed, actual: (passed ? 'Matched' : 'Not matched') + ' response SHA-256 ' + hash(body) };
   } finally {
     await context?.browser()?.close();
@@ -166,7 +210,7 @@ function textPlan(s: State, x: Change): Plan | undefined {
     return;
   const { role, route } = s.known[x.key]!;
   const cases: Check[] = [{ role, route, expected: answers[0]!.text, contains: match[1]! }];
-  for (const key of s.config?.dependencies?.[x.key] ?? []) {
+  for (const key of related(s, x.key)) {
     for (const t of s.board.filter(
       (t) => t.status === 'closed' && s.changes.some((z) => z.id === t.change && z.status === 'confirmed'),
     )) {
@@ -196,14 +240,18 @@ async function advance(root: string, id: string, guard: () => void) {
     });
     return false;
   }
+  if (!t.plan && s.runs.at(-1)?.tickets?.length) {
+    const candidates = matchTickets(x.summary ?? '', scan).filter((id) => !x.suggested?.includes(id));
+    if (candidates.length) throw Error('Review required for new ticket matches ' + candidates.join(', '));
+  }
   if (!t.plan) {
-    const native = textPlan(s, x);
+    const native = c.model ? await propose(s, x) : (boundaryPlan(s, x) ?? textPlan(s, x));
     if (!native && !c.adapterHash) throw Error('Agent design required.');
     const plan =
       native ??
       (await adapter(c, 'plan', {
         change: x,
-        dependencies: c.dependencies?.[x.key] ?? [],
+        dependencies: related(s, x.key),
         operations: c.operations ?? [],
         observations: scan.observations,
       }));
@@ -215,6 +263,8 @@ async function advance(root: string, id: string, guard: () => void) {
   const index = results.length,
     k = t.plan.cases[index];
   const failed = results.some((r) => !r.passed);
+  const update = !k && !!t.ticket && t.attempt > 1 && t.synced !== t.attempt && !!c.operations?.includes('update');
+  const profile = c.profiles?.[k?.operation ?? ''];
   const submit = !k && failed && !!c.operations?.includes('submit') && !t.ticket;
   const key = hash([id, t.attempt, index, t.basis, hash(t.plan)]);
   const checks: Action[] = k
@@ -223,33 +273,70 @@ async function advance(root: string, id: string, guard: () => void) {
         'cases',
         'data',
         'execute',
+        ...(profile?.permission === 'accounts' ? ['accounts' as const] : []),
+        ...(profile?.permission === 'cleanup' ? ['cleanup' as const] : []),
+        ...(profile && profile.permission !== 'read' ? ['write' as const] : []),
         ...(k.regression ? ['regression' as const] : []),
         ...(t.attempt > 1 ? ['retest' as const] : []),
       ]
-    : ['assessment', ...(submit ? ['submit' as const] : []), ...(failed ? [] : ['close' as const])];
+    : [
+        'assessment',
+        ...(update ? ['update' as const] : []),
+        ...(submit ? ['submit' as const] : []),
+        ...(failed ? [] : ['close' as const]),
+      ];
   guard();
   edit(root, (s) => {
     const { t } = ready(s, id);
     for (const action of checks) gate(s, t, action);
     t.status = 'running';
     delete t.blocked;
-    if (k?.operation || submit) t.pending = key;
+    if ((k?.operation && profile?.permission !== 'read') || submit || update) t.pending = key;
     t.history.push(message('begin', key));
   });
   guard();
-  const outcome = k ? await runCheck(root, c, k, key, s) : undefined;
-  const response = submit
-    ? await adapter(c, 'submit', { key, task: id, change: x.id, report: table(t) })
-    : undefined;
-  if (submit) requireText(response?.reference);
+  const outcome = k ? await runCheck(root, c, k, key, s, guard) : undefined;
+  const investigation = !k && failed ? await diagnose(s, t.id) : undefined;
+  guard();
+  const destination = c.destinations?.[c.defectDestination ?? ''];
+  const report = !k
+    ? table(t) + '\n' + (investigation ?? 'All executed checks passed. Release decision reserved for QA.')
+    : '';
+  const response =
+    submit || update
+      ? destination
+        ? await send(destination, report, key, update ? t.ticket : undefined)
+        : await adapter(c, update ? 'update' : 'submit', { key, task: id, change: x.id, report, ticket: t.ticket })
+      : undefined;
+  if (submit || update) requireText(response?.reference);
   edit(root, (s) => {
     const target = s.board.find((task) => task.id === id)!;
     target.history.push(message('outcome', key));
     delete target.pending;
     if (outcome) target.results.push({ ...outcome, attempt: t.attempt, index, at: now(), scan: scan.id });
     if (submit) target.ticket = response.reference;
+    if (update) {
+      target.synced = t.attempt;
+      target.history.push(message('external-update', response.reference));
+    }
+    if (investigation) {
+      target.investigation = investigation;
+      target.history.push(message('investigation', investigation));
+    }
     if (target.status !== 'running' || s.epoch !== epoch || s.mode !== 'active') return;
     if (!k) {
+      if (!failed)
+        target.verified = {
+          build: s.known[x.key]!.build,
+          at: now(),
+          basis: hash([
+            s.known[x.key]!.facts,
+            scan.deployment,
+            scan.map,
+            related(s, x.key).map((k) => s.known[k]?.facts),
+          ]),
+          scan: scan.id,
+        };
       target.status = failed ? 'defect' : 'closed';
       target.history.push(message('assessment', table(target)));
       notify(s, id + ' ' + target.status + ' — review the recorded assessment.');
@@ -259,7 +346,14 @@ async function advance(root: string, id: string, guard: () => void) {
 }
 
 export async function work(root: string, guard: () => void) {
-  const queue = read(root).board.sort((a, b) => b.priority - a.priority);
+  const state = read(root);
+  const rank = (t: Task) =>
+    t.priorityOverride ??
+    priority(
+      state,
+      state.changes.find((x) => x.id === t.change)!,
+    );
+  const queue = state.board.sort((a, b) => rank(b) - rank(a));
   for (const task of queue) {
     if (task.pending || ['linked', 'closed', 'superseded', 'defect'].includes(task.status)) continue;
     try {

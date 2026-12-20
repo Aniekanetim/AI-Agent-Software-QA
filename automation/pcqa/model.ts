@@ -1,3 +1,4 @@
+import { validateProfiles } from './journey.js';
 import { randomUUID } from 'node:crypto';
 import { digest, load, requireText, save, withLock } from '../shared/store.js';
 
@@ -14,6 +15,11 @@ export const actions = [
   'retest',
   'assessment',
   'close',
+  'accounts',
+  'cleanup',
+  'write',
+  'update',
+  'contact',
 ] as const;
 export type Action = (typeof actions)[number];
 export type Role = { id: string; storage?: string; marker?: string; routes: string[] };
@@ -25,6 +31,25 @@ export type Config = {
   level?: 1 | 2 | 3 | 4;
   overrides?: Partial<Record<Action, 'auto' | 'review' | 'deny'>>;
   browser?: boolean;
+  queryKeys?: string[];
+  explore?: boolean;
+  maxStates?: number;
+  flow?: { path: string; bindings: Record<string, string[]> };
+  context?: string[];
+  boardSource?: boolean;
+  model?: { url: string; name: string };
+  stakeholders?: string[];
+  evidenceText?: boolean;
+  risks?: Record<string, { criticality: number; users: number; urgency: number; effort: number }>;
+  profiles?: Record<string, import('./journey.js').Profile>;
+  destinations?: Record<string, import('./integrations.js').Destination>;
+  defectDestination?: string;
+  feeds?: import('./integrations.js').Feed[];
+  summaryMinutes?: number;
+  watches?: { type: string; url: string; pointer?: string; github?: boolean }[];
+  reviewerKeys?: Record<string, string>;
+  gapAlerts?: 'all' | 'critical';
+
   hide?: string[];
   linksUnder?: string[];
   exclude?: string[];
@@ -49,7 +74,11 @@ export function policy(config: Config) {
   const level = config.level ?? 4;
   return Object.fromEntries(
     actions.map((action) => {
-      const threshold = action === 'submit' ? 4 : ['strategy', 'assessment', 'close'].includes(action) ? 3 : 2;
+      const threshold = ['submit', 'update', 'contact'].includes(action)
+        ? 4
+        : ['strategy', 'assessment', 'close'].includes(action)
+          ? 3
+          : 2;
       return [action, config.overrides?.[action] ?? (level >= threshold ? 'auto' : 'review')];
     }),
   );
@@ -58,8 +87,14 @@ export function allowed(c: Config, route: string) {
   const url = new URL(route, c.origin);
   return (
     url.origin === c.origin &&
-    route === url.pathname &&
-    !/[?#\\%\s]/.test(route) &&
+    route === url.pathname + url.search &&
+    [...url.searchParams].every(
+      ([k, v]) =>
+        (c.queryKeys ?? ['page', 'tab', 'view', 'step', 'q', 'sort', 'filter']).includes(k) &&
+        !/token|secret|pass|auth|code|session|key/i.test(k) &&
+        /^[a-zA-Z0-9_.-]{1,48}$/.test(v),
+    ) &&
+    !/[#\\%\s]/.test(route) &&
     !route.startsWith('//') &&
     !c.exclude?.some((prefix) => route.startsWith(prefix))
   );
@@ -90,6 +125,9 @@ export function validate(c: Config) {
     if (!actions.includes(key as Action) || !['auto', 'review', 'deny'].includes(value))
       throw Error('Invalid permission override.');
   for (const group of [
+    c.stakeholders,
+    c.context,
+    c.queryKeys,
     c.sources,
     c.operations,
     c.channels,
@@ -104,7 +142,7 @@ export function validate(c: Config) {
   }
   for (const prefix of c.linksUnder ?? [])
     if (!allowed(c, prefix) || !prefix.endsWith('/')) throw Error('Use an authorized directory prefix.');
-  for (const n of [c.schedule?.minutes, c.maxPages, c.slowMs, c.reminderMinutes])
+  for (const n of [c.summaryMinutes, c.maxStates, c.schedule?.minutes, c.maxPages, c.slowMs, c.reminderMinutes])
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw Error('Use positive integer limits.');
   if (c.schedule?.slots?.some((s) => !/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) ([01]\d|2[0-3]):[0-5]\d$/.test(s)))
     throw Error('Use Mon 09:30 format.');
@@ -121,6 +159,36 @@ export function validate(c: Config) {
     if (!Array.isArray(related) || related.some((k) => typeof k !== 'string' || k === key))
       throw Error('Invalid dependency list.');
   }
+  if (!Array.isArray(c.qa) || !Array.isArray(c.roles)) throw Error('Use arrays for roles and QA.');
+  if (c.reviewerKeys) for (const name of c.qa) requireText(c.reviewerKeys[name], 'QA public key');
+  if (c.explore && !c.browser) throw Error('Interactive discovery requires browser mode.');
+  if (c.model) requireText(c.model.name);
+  if (c.reviewerKeys && c.qa.some((id) => !c.reviewerKeys![id]?.startsWith('-----BEGIN PUBLIC KEY-----')))
+    throw Error('Use a public key in PEM format.');
+  for (const risk of Object.values(c.risks ?? {}))
+    for (const field of ['criticality', 'users', 'urgency', 'effort'] as const) {
+      if (!Number.isInteger(risk[field]) || risk[field] < 0 || risk[field] > 10)
+        throw Error('Use risk weights from zero to ten.');
+    }
+  if (c.operations?.includes('submit') && !c.defectDestination && !c.adapterHash)
+    throw Error('Bind defect submission to a destination.');
+  validateProfiles(c);
+  if (new Set(c.watches?.map((w) => w.type)).size !== (c.watches?.length ?? 0))
+    throw Error('Use a distinct signal per event type.');
+  for (const w of c.watches ?? [])
+    if (!c.schedule?.events?.includes(w.type)) throw Error('Enable each watched event.');
+  if (c.defectDestination && c.operations?.includes('update') && !c.operations.includes('submit'))
+    throw Error('Associate updates with an established defect binding.');
+  if (c.model && !c.model.url) throw Error('Configure model URL.');
+  if (c.channels?.some((channel) => channel !== 'internal' && !c.destinations?.[channel] && !c.adapterHash))
+    throw Error('Bind each channel to a provider or trusted adapter.');
+  if (c.stakeholders?.some((channel) => !c.destinations?.[channel]))
+    throw Error('Bind each stakeholder to a destination.');
+  if (
+    c.defectDestination &&
+    !['github', 'clickup', 'jira'].includes(c.destinations?.[c.defectDestination]?.kind ?? '')
+  )
+    throw Error('Select an approved issue tracker.');
   if (c.adapterHash && !/^[a-f0-9]{64}$/.test(c.adapterHash)) throw Error('Invalid adapter digest.');
 }
 export type Observation = {
@@ -129,6 +197,7 @@ export type Observation = {
   build: string;
   facts: Record<string, string>;
   links: string[];
+  descriptions?: Record<string, string>;
   elapsed: number;
 };
 export type Scan = {
@@ -140,6 +209,15 @@ export type Scan = {
   sources: string[];
   known: number;
   matches?: string[];
+  tickets?: { id: string; title: string }[];
+  scope?: string;
+  map?: string;
+  graph?: Record<string, string[]>;
+  reverse?: Record<string, string[]>;
+  expected?: string[];
+  inputs?: string[];
+  deployment?: string;
+  severity?: 'critical' | 'warning' | 'clear';
 };
 export type Message = { at: string; kind: string; text: string; actor?: string; source?: string };
 export type Change = {
@@ -157,6 +235,12 @@ export type Change = {
   decision?: Message;
   sources: string[];
   lastReminder?: string;
+  detail?: string;
+  suggested?: string[];
+  analysis?: string;
+  missing?: string[];
+  modelRevision?: string;
+  classification?: string;
 };
 export type Check = {
   role: string;
@@ -165,6 +249,9 @@ export type Check = {
   contains?: string;
   operation?: string;
   regression?: boolean;
+  assertion?: { kind: 'status' | 'json' | 'absent' | 'text' | 'visible'; path?: string; value: string };
+  technique?: string;
+  data?: Record<string, string>;
 };
 export type Plan = { impact: string; strategy: string; cases: Check[] };
 export type Task = {
@@ -183,7 +270,11 @@ export type Task = {
   pending?: string;
   blocked?: string;
   ticket?: string;
-  run?: string;
+
+  priorityOverride?: number;
+  investigation?: string;
+  verified?: { build: string; at: string; basis: string; scan: string };
+  synced?: number;
 };
 export type Result = { at: string; attempt: number; index: number; actual: string; passed: boolean; scan: string };
 export type Notice = {
@@ -194,6 +285,8 @@ export type Notice = {
   state: 'queued' | 'sending' | 'delivered' | 'uncertain';
   receipt?: string;
   acknowledged?: Message;
+  contact?: boolean;
+  approvedEpoch?: number;
 };
 export type State = {
   version: 1;
@@ -211,7 +304,15 @@ export type State = {
   lease?: { id: string; pid: number; at: string };
   heartbeat?: string;
   events: string[];
+  pendingEvents?: { type: string; id: string }[];
   inspections?: Record<string, string>;
+  signals?: Record<string, string>;
+  lastDigest?: string;
+  reviewIds?: string[];
+  unattended?: { pid: number; at: string; run: string; complete: boolean };
+  activation?: string;
+  deployment?: string;
+  lastPoll?: string;
 };
 export const empty = (): State => ({
   version: 1,
@@ -251,6 +352,5 @@ export function notify(s: State, text: string) {
 }
 export const keyOf = (o: Pick<Observation, 'role' | 'route'>) => o.role + ':' + o.route;
 export const latest = (s: State) => s.runs.at(-1);
-export const evidence = (s: State, x: Change) =>
-  s.runs.find((r) => r.id === x.scan)!.observations.find((o) => keyOf(o) === x.key)!;
+
 export const message = (kind: string, text: string): Message => ({ kind, text, at: now() });

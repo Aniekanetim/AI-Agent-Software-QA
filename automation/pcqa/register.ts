@@ -1,8 +1,10 @@
+import { authenticate } from './runtime.js';
+import { matches, priority as score, related } from './knowledge.js';
+import { gaps, version } from './reasoning.js';
 import { requireText } from '../shared/store.js';
 import {
   actions,
   active,
-  evidence,
   hash,
   keyOf,
   latest,
@@ -22,6 +24,8 @@ import {
 
 export function configure(s: State, config: Config) {
   validate(config);
+  if (s.pendingEvents?.some((e) => !config.schedule?.events?.includes(e.type)))
+    throw Error('Process outstanding events before removing an event type.');
   const scope = (c: Config) =>
     hash([
       c.environment,
@@ -34,10 +38,18 @@ export function configure(s: State, config: Config) {
       c.slowMs,
       c.buildHeader,
       c.discovery,
+      c.queryKeys,
+      c.explore,
+      c.flow,
     ]);
   if (s.config && scope(s.config) !== scope(config)) {
     s.known = {};
     s.events = [];
+    s.pendingEvents = [];
+    s.signals = {};
+    delete s.deployment;
+    delete s.unattended;
+    s.activation = now();
     delete s.baseline;
     delete s.candidate;
     for (const change of s.changes) if (change.status !== 'dismissed') change.status = 'superseded';
@@ -46,6 +58,21 @@ export function configure(s: State, config: Config) {
   if (s.config && (s.config.environment !== config.environment || s.config.origin !== config.origin)) {
     for (const notice of s.notices) if (notice.state === 'queued') notice.state = 'uncertain';
   }
+  if (
+    s.config &&
+    hash([s.config.destinations, s.config.defectDestination]) !==
+      hash([config.destinations, config.defectDestination])
+  ) {
+    if (s.board.some((t) => t.ticket && t.status !== 'closed' && t.status !== 'superseded'))
+      throw Error('Reconcile active ticket destinations before rerouting.');
+    for (const n of s.notices) if (n.state === 'queued') n.state = 'uncertain';
+  }
+  delete s.unattended;
+  if (s.config && hash(s.config.watches ?? []) !== hash(config.watches ?? [])) {
+    delete s.signals;
+    delete s.lastPoll;
+  }
+  s.activation ??= now();
   s.config = { ...config, level: config.level ?? 4 };
   s.mode = 'active';
   s.epoch++;
@@ -56,6 +83,8 @@ export function configure(s: State, config: Config) {
 function ask(x: Change) {
   const answers = x.conversation.filter((m) => m.kind === 'answer');
   if (!answers.length) return 'What is the intended behavior of this ' + x.facet + ' change at ' + x.key + '?';
+  const missing = gaps(x);
+  if (missing.length) return missing[0]!;
   if (answers.length === 1) {
     if (/permission|access|role/i.test(answers[0]!.text)) return 'Which roles are allowed to use this feature?';
     if (/limit|fee|price/i.test(answers[0]!.text)) return 'What bounds and exceptions apply to this rule?';
@@ -70,7 +99,8 @@ export function basis(s: State, x: Change) {
 export function record(s: State, scan: Scan) {
   active(s);
   s.runs.push(scan);
-  if (scan.gaps.length) notify(s, 'Incomplete inspection ' + scan.id + ' — ' + scan.gaps.join(', '));
+  if (scan.gaps.length && (s.config?.gapAlerts !== 'critical' || scan.severity === 'critical'))
+    notify(s, 'Incomplete inspection ' + scan.id + ' — ' + scan.gaps.join(', '));
   if (!s.baseline) {
     if (!scan.gaps.length) {
       if (!s.candidate) notify(s, 'Review initial baseline in PCQA.');
@@ -89,6 +119,30 @@ export function record(s: State, scan: Scan) {
       ? changed.filter((f) => f === 'status')
       : changed.filter((f) => f !== 'visual' || changed.length === 1);
     const fixes = new Set<string>();
+    const deployed =
+      !!old && (old.build !== o.build || (!!scan.deployment && scan.deployment !== s.runs.at(-2)?.deployment));
+    if (deployed) {
+      for (const x of s.changes.filter((x) => x.key === key && x.status === 'confirmed')) {
+        const t = s.board.find((t) => t.change === x.id && !['closed', 'superseded', 'linked'].includes(t.status));
+        if (!t || t.pending || changes.includes(x.facet) || changes.includes('status')) continue;
+        if (
+          t.status === 'defect' &&
+          t.plan &&
+          t.plan.cases.every((k) => !k.operation || s.config!.profiles?.[k.operation]?.permission === 'read')
+        ) {
+          t.status = 'retest';
+          t.attempt++;
+          t.approvals = {};
+          t.basis = snapshot(s, x);
+          t.history.push(message('deployment-retest', scan.id));
+          continue;
+        }
+        x.status = 'superseded';
+        t.status = 'superseded';
+        t.history.push(message('deployment-hold', scan.id));
+        changes.push(x.facet);
+      }
+    }
     for (const x of s.changes.filter((x) => x.key === key && !['superseded', 'dismissed'].includes(x.status))) {
       if (
         changes.includes(x.facet) ||
@@ -103,7 +157,7 @@ export function record(s: State, scan: Scan) {
           changes.length === 1 &&
           x.facet === changes[0] &&
           task.plan?.cases.some(
-            (k, i) => keyOf(k) === key && k.contains && scan.matches?.includes(task.id + ':' + i),
+            (k, i) => keyOf(k) === key && (k.contains || k.assertion) && scan.matches?.includes(task.id + ':' + i),
           )
         ) {
           task.status = 'retest';
@@ -116,7 +170,7 @@ export function record(s: State, scan: Scan) {
         }
         x.status = 'superseded';
         if (task && task.status !== 'closed') task.status = 'superseded';
-      } else if (o.build !== old?.build && ['open', 'deferred'].includes(x.status)) {
+      } else if (deployed && ['open', 'deferred'].includes(x.status)) {
         x.build = o.build;
         x.scan = scan.id;
         x.sources = scan.sources;
@@ -137,17 +191,36 @@ export function record(s: State, scan: Scan) {
         status: 'open',
         conversation: [],
         sources: scan.sources,
+        detail: [old?.descriptions?.[facet], o.descriptions?.[facet]].filter(Boolean).join(' → '),
+        classification:
+          deployed && old?.facts[facet] === o.facts[facet]
+            ? 'deployment review'
+            : o.facts.status === '404' || !(facet in o.facts)
+              ? 'removed'
+              : old?.facts.status === '404' ||
+                  (!old?.facts[facet] && s.changes.some((z) => z.key === key && z.facet === facet))
+                ? 'reintroduced'
+                : old?.facts[facet]
+                  ? 'modified'
+                  : 'added',
       };
+      x.suggested = matches(x.key + ' ' + x.detail, scan);
       x.conversation.push(message('question', ask(x)));
       s.changes.push(x);
-      const first=s.changes.find(item=>item.status==='open');
-      notify(s, first===x? x.id + ' ' + x.conversation[0]!.text : x.id+' detected at '+x.key+'. Clarification queued.');
+      const first = s.changes.find((item) => item.status === 'open');
+      notify(
+        s,
+        first === x
+          ? x.id + ' ' + x.conversation[0]!.text
+          : x.id + ' detected at ' + x.key + '. Clarification queued.',
+      );
     }
   }
   for (const t of s.board) {
     if (['closed', 'superseded', 'linked', 'defect'].includes(t.status)) continue;
     const x = s.changes.find((x) => x.id === t.change)!;
     if (t.basis !== snapshot(s, x)) {
+      if (t.status !== 'blocked') notify(s, t.id + ' dependent evidence changed. Reopen understanding.');
       t.status = 'blocked';
       t.blocked = 'Changed evidence. Review the affected scope before resuming.';
       t.approvals = {};
@@ -157,9 +230,13 @@ export function record(s: State, scan: Scan) {
 export function snapshot(s: State, x: Change) {
   return hash([
     x.revision,
-    ...[x.key, ...(s.config?.dependencies?.[x.key] ?? [])].map((k) =>
+    latest(s)?.map,
+    latest(s)?.deployment,
+    ...[x.key, ...related(s, x.key)].map((k) => [
+      k,
+      s.known[k]?.build,
       k === x.key ? s.known[k]?.facts[x.facet] : s.known[k]?.facts,
-    ),
+    ]),
   ]);
 }
 export function token(s: State, t: Task, action: Action) {
@@ -175,6 +252,7 @@ export function token(s: State, t: Task, action: Action) {
 }
 
 export type Reply = {
+  signature?: string;
   actor: string;
   source: string;
   text: string;
@@ -183,6 +261,7 @@ export type Reply = {
   action?: Action;
   priority?: number;
   ticket?: string;
+  distinct?: boolean;
   depends?: string[];
 };
 export function respond(s: State, kind: string, r: Reply) {
@@ -191,6 +270,7 @@ export function respond(s: State, kind: string, r: Reply) {
   requireText(r.text);
   requireText(r.actor);
   if (!c.qa.includes(r.actor)) throw Error('Only configured QA may respond.');
+  authenticate(s, kind, r);
   const receipt: Message = { ...message(kind, r.text), actor: r.actor, source: r.source };
   s.audit.push({ ...receipt, text: (r.id ?? '') + ' ' + r.text });
   if (kind === 'baseline') {
@@ -203,6 +283,13 @@ export function respond(s: State, kind: string, r: Reply) {
   }
   if (kind === 'settle-discovery' && !s.lease && r.id && r.revision && s.inspections?.[r.id] === r.revision) {
     delete s.inspections[r.id];
+    return;
+  }
+  if (kind === 'authorize-contact') {
+    const notice = s.notices.find((n) => n.id === r.id && n.contact && n.state === 'queued');
+    if (!notice || policy(c).contact !== 'review' || r.revision !== hash([s.epoch, notice.channel, notice.text]))
+      throw Error('Review recipient and content.');
+    notice.approvedEpoch = s.epoch;
     return;
   }
   if (kind === 'delivery') {
@@ -228,7 +315,7 @@ export function respond(s: State, kind: string, r: Reply) {
       return;
     }
     if (kind === 'priority' && Number.isFinite(r.priority)) {
-      t.priority = r.priority!;
+      t.priorityOverride = t.priority = r.priority!;
       t.history.push(receipt);
       return;
     }
@@ -256,8 +343,8 @@ export function respond(s: State, kind: string, r: Reply) {
   const x = s.changes.find((x) => x.id === r.id);
   if (!x || !['open', 'deferred', 'confirmed'].includes(x.status)) throw Error('Select a current change.');
   if (kind === 'reopen') {
-    if(x.status!=='confirmed')throw Error('Only reopen a confirmed change.');
-    if(x.decision)x.conversation.push(x.decision);
+    if (x.status !== 'confirmed') throw Error('Only reopen a confirmed change.');
+    if (x.decision) x.conversation.push(x.decision);
     const old = s.board.find((t) => t.change === x.id && t.status !== 'superseded');
     if (old?.pending) throw Error('Reconcile pending operation first.');
     if (old) old.status = 'superseded';
@@ -270,7 +357,7 @@ export function respond(s: State, kind: string, r: Reply) {
   }
   if (x.status === 'confirmed') throw Error('Reopen before correcting a confirmation.');
   if (kind === 'defer' || kind === 'resume-change') {
-    if((kind==='defer')!==(x.status==='open'))throw Error('Invalid clarification transition.');
+    if ((kind === 'defer') !== (x.status === 'open')) throw Error('Invalid clarification transition.');
     x.status = kind === 'defer' ? 'deferred' : 'open';
     x.conversation.push(receipt);
     delete x.summary;
@@ -278,7 +365,8 @@ export function respond(s: State, kind: string, r: Reply) {
     return;
   }
   if (x.status !== 'open') throw Error('Resume this deferred conversation.');
-  if(s.changes.find(item=>item.status==='open')!==x && kind!=='dismiss')throw Error('Finish or defer the current clarification first.');
+  if (s.changes.find((item) => item.status === 'open') !== x && kind !== 'dismiss')
+    throw Error('Finish or defer the current clarification first.');
   if (kind === 'answer' || kind === 'correct') {
     if (
       kind === 'answer' &&
@@ -310,26 +398,18 @@ export function respond(s: State, kind: string, r: Reply) {
     !latest(s)?.observations.some((o) => keyOf(o) === x.key)
   )
     throw Error('Explicit QA confirmation of the current understanding is required.');
+  if (kind === 'confirm' && r.ticket !== undefined && typeof r.ticket !== 'string')
+    throw Error('Provide a verified ticket identity.');
+  if (kind === 'confirm' && x.suggested?.length && !r.ticket && r.distinct !== true)
+    throw Error('Resolve ticket matches before creating duplicate work.');
   x.status = 'confirmed';
   x.decision = receipt;
   if (kind === 'no-test') return;
-  const o = evidence(s, x);
+
   if (r.ticket !== undefined) requireText(r.ticket);
   const depends = r.depends ?? [];
   if (depends.some((id) => !s.board.some((t) => t.id === id))) throw Error('Unknown dependency.');
-  const priority = Math.min(
-    100,
-    (x.after === '404' ? 80 : 30) +
-      (c.dependencies?.[x.key]?.length ?? 0) * 5 +
-      (o.facts.latency === 'slow' ? 10 : 0) +
-      (/auth|access|security|payment|money|balance|urgent|critical|withdraw|permission/i.test(x.summary ?? '')
-        ? 35
-        : 0) +
-      s.board.filter(
-        (t) => t.results.some((r) => !r.passed) && s.changes.find((z) => z.id === t.change)?.key === x.key,
-      ).length *
-        5,
-  );
+  const priority = score(s, x);
   s.board.push({
     id: 'PCQA-' + (s.board.length + 1),
     change: x.id,
@@ -347,7 +427,7 @@ export function respond(s: State, kind: string, r: Reply) {
 export function clarify(s: State, id: string, question?: string) {
   active(s);
   const x = s.changes.find((x) => x.id === id && x.status === 'open');
-  if (!x || s.changes.find(item=>item.status==='open')!==x) throw Error('Select the current open change.');
+  if (!x || s.changes.find((item) => item.status === 'open') !== x) throw Error('Select the current open change.');
   const count = (kind: string) => x.conversation.filter((m) => m.kind === kind).length;
   if (count('answer') !== count('question')) throw Error('Wait for the outstanding answer.');
   if (question) {
@@ -360,7 +440,21 @@ export function clarify(s: State, id: string, question?: string) {
     return;
   }
   if (count('answer') < 2) throw Error('Clarify intent and constraints first.');
+  const unresolved = gaps(x);
+  if (unresolved.length) throw Error('Resolve remaining information: ' + unresolved[0]);
+  if (s.config!.model && (x.modelRevision !== version(x) || x.missing?.length))
+    throw Error('Resolve the outstanding reasoning review.');
+  x.suggested = matches([x.key, x.detail, ...x.conversation.map((m) => m.text)].join(' '), latest(s)!);
   x.summary = [
+    'Observed ' + x.classification + ': ' + (x.detail || x.facet),
+    'Intent: ' + (x.analysis ?? x.conversation.filter((m) => m.kind === 'answer')[0]?.text),
+    'Constraints and corrections: ' +
+      x.conversation
+        .filter((m) => ['answer', 'correct'].includes(m.kind))
+        .slice(1)
+        .map((m) => m.text)
+        .join('; '),
+    'Possible ticket matches: ' + (x.suggested?.join(', ') || 'none'),
     x.key + ' ' + x.facet + ' scan ' + x.scan + ' build ' + s.known[x.key]!.build,
     ...x.conversation.map((m) => m.kind + ' — ' + m.text),
     ...x.sources,
@@ -368,6 +462,7 @@ export function clarify(s: State, id: string, question?: string) {
   x.revision = basis(s, x);
   return {
     understanding: x.summary,
+    possibleTickets: x.suggested,
     revision: x.revision,
     question: 'Is this accurate and complete enough to begin impact analysis and test design?',
   };

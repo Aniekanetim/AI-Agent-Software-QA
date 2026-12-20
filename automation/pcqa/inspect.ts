@@ -1,3 +1,6 @@
+import { inventory, clean } from './knowledge.js';
+import { assertion, expand, perform, type Profile } from './journey.js';
+import { gather } from './integrations.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -6,6 +9,7 @@ import { chromium, type BrowserContext } from 'playwright';
 import { assertNonsecret, digest, privatePath, requireText } from '../shared/store.js';
 import {
   allowed,
+  policy,
   edit,
   keyOf,
   now,
@@ -27,7 +31,7 @@ export async function adapter(c: Config, kind: string, payload: unknown) {
   return result;
 }
 
-function htmlFacts(html: string) {
+function htmlFacts(html: string, descriptions?: Record<string, string>) {
   const facts: Record<string, string> = {},
     links: string[] = [],
     counts = new Map<string, number>();
@@ -66,6 +70,7 @@ function htmlFacts(html: string) {
         )
         .map((a) => [a.name, a.name === 'href' ? a.value.split(/[?#]/)[0] : a.value])
         .sort();
+      if (descriptions && text) descriptions[parent] = clean(text);
       if (text || attributes.length || ['input', 'button', 'form', 'select', 'textarea'].includes(tag))
         facts[parent] = digest(JSON.stringify([attributes, text]));
     }
@@ -75,7 +80,13 @@ function htmlFacts(html: string) {
   return { facts, links };
 }
 
-export async function session(root: string, c: Config, role: Role) {
+export async function session(
+  root: string,
+  c: Config,
+  role: Role,
+  profile?: Profile,
+  guard: () => void = () => {},
+) {
   if (!c.browser) return;
   const browser = await chromium.launch({ headless: true, executablePath: process.env.PCQA_CHROME });
   try {
@@ -89,14 +100,23 @@ export async function session(root: string, c: Config, role: Role) {
     await context.route('**/*', (route) => {
       const request = route.request(),
         url = new URL(request.url());
+      const path = url.pathname + url.search;
+      const permitted = profile?.allowWrites?.some((w) => w.path === path && request.method() === w.method);
+      if (permitted) {
+        try {
+          guard();
+        } catch {
+          return route.abort();
+        }
+      }
       const ok =
         url.origin === c.origin &&
-        ['GET', 'HEAD'].includes(request.method()) &&
+        (['GET', 'HEAD'].includes(request.method()) || permitted) &&
         !request.redirectedFrom() &&
         !c.exclude?.some((p) => url.pathname.startsWith(p)) &&
         (!request.isNavigationRequest() ||
-          (!url.search &&
-            (role.routes.includes(url.pathname) || c.linksUnder?.some((p) => url.pathname.startsWith(p)))));
+          (allowed(c, path) &&
+            (role.routes.includes(path) || (c.linksUnder ?? ['/']).some((p) => url.pathname.startsWith(p)))));
       return ok ? route.continue() : route.abort();
     });
     return context;
@@ -105,10 +125,19 @@ export async function session(root: string, c: Config, role: Role) {
     throw e;
   }
 }
-export async function observe(c: Config, role: Role, route: string, context?: BrowserContext) {
+export async function observe(
+  c: Config,
+  role: Role,
+  route: string,
+  context?: BrowserContext,
+  guard: () => void = () => {},
+) {
   if (!allowed(c, route)) throw Error('Outside scope.');
   const url = c.origin + route,
     started = Date.now();
+  const descriptions: Record<string, string> = {},
+    gaps: string[] = [];
+  let exploration: Awaited<ReturnType<typeof expand>> | undefined;
   let status: number,
     body: string,
     build: string,
@@ -129,6 +158,10 @@ export async function observe(c: Config, role: Role, route: string, context?: Br
       body = type.includes('json') ? await response.text() : await page.content();
       if (!type.includes('json'))
         visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true }));
+      if (c.explore !== false && type.includes('html') && status < 400) {
+        exploration = await expand(page, url, c.maxStates ?? 30, guard);
+        if (exploration.incomplete) gaps.push('interactive');
+      }
     } finally {
       await page.close();
     }
@@ -143,8 +176,12 @@ export async function observe(c: Config, role: Role, route: string, context?: Br
   if (status !== 404 && (status < 200 || status >= 300)) throw Error('Inspection unavailable.');
   const elapsed = Date.now() - started;
   const { facts, links } = type.includes('html')
-    ? htmlFacts(body)
+    ? htmlFacts(body, c.evidenceText ? descriptions : undefined)
     : { facts: { body: digest(body) } as Record<string, string>, links: [] };
+  if (exploration) {
+    Object.assign(facts, exploration.states);
+    links.push(...exploration.links);
+  }
   facts.status = String(status);
   if (visual) facts.visual = visual;
   if (c.slowMs) facts.latency = elapsed > c.slowMs ? 'slow' : 'normal';
@@ -152,13 +189,24 @@ export async function observe(c: Config, role: Role, route: string, context?: Br
   for (const href of links) {
     try {
       const target = new URL(href, url);
+      const path = target.pathname + target.search;
       if (
-        target.origin === c.origin &&
-        !target.search &&
-        allowed(c, target.pathname) &&
-        c.linksUnder?.some((prefix) => target.pathname.startsWith(prefix))
+        target.origin !== c.origin ||
+        !(c.linksUnder ?? ['/']).some((p) => target.pathname.startsWith(p)) ||
+        c.exclude?.some((p) => target.pathname.startsWith(p))
       )
-        next.add(target.pathname);
+        continue;
+      if (target.hash.startsWith('#/')) gaps.push('hash-state');
+      if (
+        !allowed(c, path) ||
+        target.username ||
+        target.password ||
+        /\/(logout|signout|delete|remove)(\/|$)/i.test(target.pathname)
+      ) {
+        gaps.push('restricted-link');
+        continue;
+      }
+      next.add(path);
     } catch {
       /* malformed link */
     }
@@ -168,6 +216,7 @@ export async function observe(c: Config, role: Role, route: string, context?: Br
     role: role.id,
     build: build ? digest(build) : '',
     facts,
+    descriptions,
     links: [...next].sort(),
     elapsed,
   };
@@ -178,15 +227,47 @@ export async function observe(c: Config, role: Role, route: string, context?: Br
     if ('childNodes' in n) n.childNodes.forEach(visible);
   }
   if (type.includes('html')) visible(parse(body));
-  return { observation, body: type.includes('html') ? text.join(' ').replace(/\s+/g, ' ') : body };
+  return {
+    observation,
+    gaps: [...new Set(gaps)],
+    body: type.includes('html') ? text.join(' ').replace(/\s+/g, ' ') : body,
+  };
 }
 
+export async function journey(
+  root: string,
+  c: Config,
+  p: Profile,
+  k: import('./model.js').Check,
+  key: string,
+  guard: () => void,
+) {
+  const context = p.steps
+    ? await session(
+        root,
+        c,
+        c.roles.find((r) => r.id === p.role)!,
+        p,
+        guard,
+      )
+    : undefined;
+  try {
+    return await perform(c, p, k, key, context, guard);
+  } finally {
+    await context?.browser()?.close();
+  }
+}
 export async function collect(root: string, state: State, trigger: string, guard: () => void): Promise<Scan> {
   const c = state.config!;
   const scan: Scan = { id: randomUUID(), at: now(), trigger, observations: [], gaps: [], sources: [], known: 0 };
+  await inventory(root, c, scan);
+  guard();
   for (const role of c.roles) {
     const routes = new Set([
       ...role.routes,
+      ...(scan.expected ?? [])
+        .filter((key) => key.startsWith(role.id + ':'))
+        .map((key) => key.slice(role.id.length + 1)),
       ...Object.values(state.known)
         .filter((o) => o.role === role.id)
         .map((o) => o.route),
@@ -203,15 +284,16 @@ export async function collect(root: string, state: State, trigger: string, guard
           break;
         }
         try {
-          const { observation: o, body } = await observe(c, role, route, context);
+          const { observation: o, body, gaps } = await observe(c, role, route, context, guard);
+          for (const gap of gaps) scan.gaps.push(keyOf(o) + '#' + gap);
           // Only a previously confirmed, failed assertion can identify a fix candidate.
           for (const task of state.board.filter((t) => t.status === 'defect')) {
             task.plan?.cases.forEach((k, i) => {
               if (
                 keyOf(k) === keyOf(o) &&
-                k.contains &&
+                (k.contains || k.assertion) &&
                 !k.operation &&
-                body.includes(k.contains) &&
+                assertion(k, Number(o.facts.status), body) &&
                 task.results.some((r) => r.attempt === task.attempt && r.index === i && !r.passed)
               )
                 (scan.matches ??= []).push(task.id + ':' + i);
@@ -240,13 +322,37 @@ export async function collect(root: string, state: State, trigger: string, guard
       continue;
     }
     const key = scan.id + ':' + operation;
+    if (
+      item.permission !== 'read' &&
+      (policy(c).write !== 'auto' || (item.permission === 'cleanup' && policy(c).cleanup !== 'auto'))
+    ) {
+      scan.gaps.push(operation);
+      continue;
+    }
     if (item.permission !== 'read')
       edit(root, (s) => {
         (s.inspections ??= {})[operation] = key;
       });
     try {
       guard();
-      const result = await adapter(c, 'discover', { ...item, key });
+      const p = c.profiles?.[item.operation];
+      const result = p
+        ? await journey(
+            root,
+            c,
+            p,
+            {
+              role: item.role,
+              route: item.route,
+              expected: 'Observation only',
+              contains: '',
+              operation: item.operation,
+            },
+            key,
+            guard,
+          )
+        : await adapter(c, 'discover', { ...item, key });
+      if (result.status >= 400) throw Error('Discovery unavailable.');
       requireText(result.reference);
       requireText(result.fingerprint);
       observation.facts['workflow:' + item.operation] = digest(result.fingerprint);
@@ -269,10 +375,22 @@ export async function collect(root: string, state: State, trigger: string, guard
       scan.gaps.push('source:' + source);
     }
   }
+  await gather(c, scan, guard);
+  scan.severity = scan.gaps.length
+    ? scan.gaps.some((g) => !g.startsWith('source:'))
+      ? 'critical'
+      : 'warning'
+    : 'clear';
+  scan.scope = digest(JSON.stringify([c.environment, c.origin, c.roles]));
   // Never classify a missing workflow response as removal.
   for (const o of scan.observations) {
     for (const [facet, value] of Object.entries(state.known[keyOf(o)]?.facts ?? {})) {
-      if (facet.startsWith('workflow:') && !(facet in o.facts)) o.facts[facet] = value;
+      if (
+        (facet.startsWith('workflow:') ||
+          (facet.startsWith('interactive:') && scan.gaps.includes(keyOf(o) + '#interactive'))) &&
+        !(facet in o.facts)
+      )
+        o.facts[facet] = value;
     }
   }
   guard();

@@ -2,9 +2,11 @@
 
 PCQA watches a **test environment**. It records changes independently of assigned tickets. A new clone has no target, permissions, schedule or project data. To see that default, run `npm run qa -- pcqa status`. Enabling monitoring selects Level 4 unless you choose another level. Only QA can confirm intended behavior or authorize a release.
 
+See the [32-requirement review matrix](../../docs/pcqa-acceptance.md) for coverage and verification limits.
+
 ## Set up a project
 
-In onboarding or Settings → Proactive Continuous QA, tell the agent which environment, roles, routes, exclusions, time zone, notification destinations and runner to use. Review the effective permissions before enabling. The agent translates natural language instructions into the commands below. All input files must be private project-relative JSON under .local/. Protect this folder with OS access controls. State is local to one working copy in .local/pcqa/state.json. Use one authoritative worker and keep backups protected.
+In onboarding or Settings → Proactive Continuous QA, tell the agent which environment, roles, routes, exclusions, time zone, notification destinations and runner to use. Review the effective permissions before enabling. The agent translates natural language instructions into the commands below. Run `pcqa setup` to ask for the next missing item. Use `pcqa setup --input .local/monitor.json --request "every 4 hours at level 3"` to preview edits. Save the exact draft privately and pass its review digest to `configure --review` alongside the input path to protect against intervening edits. Configure activates the policy, and `review-config` shows the current selection. All input files must be private project-relative JSON under .local/. Protect this folder with OS access controls. State is local to one working copy in .local/pcqa/state.json. Use one authoritative worker and keep backups protected.
 
 Example .local/monitor.json for a local fixture, with no real project data
 
@@ -40,11 +42,11 @@ Every review command accepts a private reply in this form. Replace the example w
 
 ## Inspection coverage
 
-Each scan visits every configured route for every role and all previously discovered routes, including newly linked paths under authorized directory prefixes. Configure the full inventory, including unlinked pages and API paths. Use HTTPS except on loopback. The default HTTP mode reads GET responses. For client-rendered apps set browser to true, install Chromium and set PLAYWRIGHT_BROWSERS_PATH to the project's absolute .local/browsers directory before starting Node, or supply PCQA_CHROME pointing to a compatible executable.
+Each scan visits every configured route for every role and all previously discovered routes, including newly linked same-origin paths. Without linksUnder, the whole authorized origin is in scope. Use an empty list for only the supplied inventory. Exclude endpoints that can mutate state on read. Do not scan production. Query keys page, tab, view, step, q, sort and filter accept short nonsecret values. Use queryKeys to specify a narrower or different list. Unknown keys, sensitive paths, hash routing and limits produce gaps. Do not put identifiers or secrets in URLs. Configure the full inventory, including unlinked pages and API paths. Use HTTPS except on loopback. The default HTTP mode reads GET responses. For client-rendered apps set browser to true, install Chromium and set PLAYWRIGHT_BROWSERS_PATH to the project's absolute .local/browsers directory before starting Node, or supply PCQA_CHROME pointing to a compatible executable.
 
-For an authenticated browser role add storage referencing a private Playwright storage-state file and marker containing a visible role-specific CSS selector. Recheck expiration and permissions. In HTTP mode marker is a required response substring. Use hide for volatile CSS selectors in browser mode, slowMs for a latency threshold, buildHeader for the response build header and maxPages for a per-role ceiling (default 500). The browser records a screenshot digest and structural and content fingerprints. Raw page bodies, screenshots and cookies are not written to the register. Review actual pages when explaining differences. Use sanitized paths without identifiers or secrets.
+For an authenticated browser role add storage referencing a private Playwright storage-state file and marker containing a visible role-specific CSS selector. Recheck expiration and permissions. In HTTP mode marker is a required response substring. Chromium also explores tabs, disclosure controls, menus and dialogs with non-read requests blocked. Use explore set to false to restrict discovery to static routes and authorized journeys. maxStates defaults to 30 per page. Set evidenceText to true only for sanitized test data to keep short visible text excerpts alongside hashes. Pattern redaction cannot guarantee removal of personal data. Use hide for volatile CSS selectors in browser mode, slowMs for a latency threshold, buildHeader for the response build header and maxPages for a per-role ceiling (default 500). The browser records a screenshot digest and structural and content fingerprints. Raw page bodies, screenshots and cookies are not written to the register. Review actual pages when explaining differences. Use sanitized paths without identifiers or secrets.
 
-A scan cannot infer hidden workflows, query-dependent states, permission rules or all business behavior from links. Same-origin GET and HEAD are the built-in browser operations. Redirects, WebSockets and writes are blocked. Scope to a test deployment where these reads are safe. External resources, login redirects and client-side transitions may require a dedicated adapter. Declare specialized discovery steps individually. The runner reports failed routes, missing sources and inspection ceilings as gaps. A failed read retains the previous observation. Successful unchanged scans add history without a routine notification. Pending reminders and task outcomes have separate notifications.
+A scan cannot infer hidden workflows, query-dependent states, permission rules or all business behavior from links. The default browser permits same-origin GET and HEAD. Redirects and WebSockets are blocked. Only scoped journey rules permit requests that change state. Scope to a test deployment where these reads are safe. External resources, login redirects and client-side transitions may require a dedicated adapter. Declare specialized discovery steps individually. The runner reports failed routes, missing sources and inspection ceilings as gaps. A failed read retains the previous observation. Successful unchanged scans add history without a routine notification. Pending reminders and task outcomes have separate notifications.
 
 ## Clarify one change at a time
 
@@ -56,7 +58,7 @@ A scan cannot infer hidden workflows, query-dependent states, permission rules o
 
 ## Test planning and autonomy
 
-The built-in planner handles a narrow, explicit text requirement. For example, QA says 'The page should display "Welcome back".' and 'No exceptions'. It checks the returned content for the confirmed literal and reuses verified text cases for declared dependencies. This checks content presence, not visual placement. Do not paraphrase an ambiguous reply to force a match. For other requirements, the trusted agent prepares a plan after confirmation through the planner adapter or `pcqa plan --id PCQA-1 --input .local/plan.json`. Without a planner the task waits for agent design.
+Without a configured model the deterministic planner supports literal text and explicit integer contracts. For example, QA says 'The page should display "Welcome back".' and 'No exceptions'. It checks the returned content for the confirmed literal and reuses verified text cases for declared dependencies. This checks content presence, not visual placement. Do not paraphrase an ambiguous reply to force a match. For other requirements the configured model or trusted agent prepares a plan after confirmation through the planner adapter or `pcqa plan --id PCQA-1 --input .local/plan.json`. Without a planner the task waits for agent design.
 
 ```json
 {
@@ -78,17 +80,17 @@ Scope regression to declared dependencies. Use an approved operation instead of 
 | 3 | External submission |
 | 4 (default) | None within the configured permissions |
 
-Override individual actions with auto, review or deny. Keys are strategy, cases, data, execute, regression, submit, retest, assessment and close. A review uses approve with the task ID, action and corresponding reviewRevisions value from the task report. Present the actual scope and evidence first. Levels never supply credentials or enable an unspecified external operation. An assessment closes only the internal PCQA task.
+Override individual actions with auto, review or deny. Keys are strategy, cases, data, execute, regression, submit, retest, assessment, close, accounts, write, cleanup, contact and update. Write permissions for discovery must be automatic in addition to selecting the individual operation. A review uses approve with the task ID, action and corresponding reviewRevisions value from the task report. Present the actual scope and evidence first. Levels never supply credentials or enable an unspecified external operation. An assessment closes only the internal PCQA task.
 
 ## Run continuously
 
-Build with `npm run build`. Start `node .local/build/automation/cli.js pcqa worker` in the project root on the chosen host. Keep it running under an authorized supervisor for background operation, or schedule `pcqa tick` every minute. Use minutes for any positive interval, slots for local weekday times and events for trusted deployment, build or merge triggers. Deliver a unique event through `pcqa event --input .local/event.json` with type and id fields. An event triggers a runtime inspection. It does not prove deployment. Duplicate events are ignored after inspection. Retry a busy trigger after the current run. A periodic scan catches up once after missed time slots.
+Build with `npm run build`. Start `node .local/build/automation/cli.js pcqa worker` in the project root on the chosen host. Keep it running under an authorized supervisor for background operation, or schedule `pcqa tick` every minute. Use minutes for any positive interval, slots for local weekday times and events for trusted deployment, build or merge triggers. Deliver a unique event through `pcqa event --input .local/event.json` with type and id fields. An event triggers a runtime inspection. It does not prove deployment. Duplicate events are ignored after inspection. Events arriving during an inspection are queued for the next worker cycle. A newer event interrupts work at the next checkpoint. A periodic scan catches up once after missed time slots.
 
-Use pause, resume or disable as independent PCQA commands. Pause prevents new work and preserves evidence. Disable stops the worker and requires configuration to reactivate. Verify heartbeat, observed coverage and delivery from the actual unattended identity. A local worker cannot run with the computer off. For continuous remote operation provision the trusted application, protected persistent state, access and supervisor on the remote host. No cloud account or scheduled job is created on clone.
+Use pause, resume or disable as independent PCQA commands. Pause prevents new work and preserves evidence. Disable stops the worker and requires configuration to reactivate. Verify heartbeat, observed coverage and delivery from the actual unattended identity. A local worker cannot run with the computer off. For continuous remote operation provision the trusted application, protected persistent state, access and supervisor on the remote host. No cloud account or scheduled job is created on clone. See service installation below.
 
-## Trusted integrations
+## Optional custom integrations
 
-Set PCQA_ADAPTER in the runner environment to a reviewed, self-contained local ES module. Set adapterHash to its SHA-256 hex digest in the configuration. It runs with the worker's privileges. Never load code from observed pages or untrusted inputs. The module exports an async handle function taking an object with kind, environment and payload. Return nonsecret references. Restrict destinations, authenticate providers and enforce operation boundaries inside the integration. Treat all page and source content as untrusted data. No adapter is bundled with live access.
+Set PCQA_ADAPTER in the runner environment to a reviewed, self-contained local ES module. Set adapterHash to its SHA-256 hex digest in the configuration. It runs with the worker's privileges. Never load code from observed pages or untrusted inputs. The module exports an async handle function taking an object with kind, environment and payload. Return nonsecret references. Restrict destinations, authenticate providers and enforce operation boundaries inside the integration. Treat all page and source content as untrusted data. Prefer the built-in integrations described below when available. No adapter is bundled with live access.
 
 | Kind | Configuration and payload | Required return |
 | --- | --- | --- |
@@ -100,6 +102,73 @@ Set PCQA_ADAPTER in the runner environment to a reviewed, self-contained local E
 | notify | One notice for each configured channels entry. Route to the authorized assistant, desktop, Slack, Teams, email or task-system destination. | actual delivery reference |
 
 Use the notice ID or operation key to deduplicate writes. The internal report is always available. Use ack with the notice ID and a real acknowledgement. Sending is distinct from acknowledgement. If delivery was uncertain, verify it before recording delivery with a receipt. An interrupted write stays pending. Reconcile an uncertain task with reconcile, the pending key as revision and an actual external reference. This hands the outcome off for manual resolution without automatic replay. For discovery, use settle-discovery with the operation ID and outstanding key as revision after reconciliation. For a dead worker, inspect the PID and audit trail and use recover with the lease ID and a verified QA reply. Never discard the original evidence to clear a lock.
+
+## Map, knowledge and external evidence
+
+Use context for paths to selected Markdown files in Project Context, Product Discovery/Project Context, QA Process Context or Application Flow Map. Use flow.path for the existing validated private map snapshot and flow.bindings for an object mapping each active feature ID to an array of role:route keys. Unbound features and inaccessible paths are gaps. A validated map feeds the inventory. After confirmation, upstream and downstream relationships and declared dependencies select regression candidates. Verify the results against the product owner’s expectations.
+
+Set boardSource to true to read the selected live Jira, ClickUp, Linear or Asana board with its existing credentials. The local board is read when present. An exact change reference links automatically. Review possible title matches in the summary. Use ticket on confirmation to associate verified work, or distinct set to true with a reason to resolve a false match. Use risks keyed by role:route for criticality, users, urgency and effort weights from 0 to 10. The worker also considers prior failures, dependency count, security and payment terms and latency. A QA priority override takes precedence.
+
+Use feeds for approved external information. Each item has a name, kind, target and optional dot-separated pointer. GitHub reads recent commits and open issues and pull requests from owner/repository. Slack reads recent history from a channel ID. Figma reads a file key. Use lowercase github, slack, figma or json as kind. The latter reads a selected HTTPS JSON resource without credentials. The integrations sample bounded source windows. They cannot establish that all earlier discussions have been searched. Retain primary references and resolve conflicting evidence with QA. Feed and context excerpts are private but can be sent to the configured model. Enable only permitted data sources. Use gapAlerts set to critical to suppress source-only alerts. Role, map and route gaps remain critical.
+
+Use `pcqa history --since 2026-01-01T00:00:00Z` to list changes since an instant alongside current observations, confirmed IDs, verification records and contradictions. Use --request with never tested, defects, removed, reintroduced, not tested or last verified to filter. The report command retains full earlier snapshots, attempts and decisions. A build, map or dependent change can make a prior verification historical.
+
+## Adaptive clarification and autonomous planning
+
+The optional model object selects a trusted chat-completions-compatible endpoint with url and name. Use PCQA_MODEL_TOKEN in the runner environment if required. Use only an approved endpoint with JSON object responses. The model receives selected evidence, QA replies and later the confirmed testing scope. It has no tool access. Review source and data handling permissions before enabling it. The application does not issue a design request until confirmation. Only validated plan data enters the runner. A model response cannot authorize actions. The model can be wrong, so keep human review enabled where warranted.
+
+The local conversation checks outstanding questions and common transaction constraints. The model can request further clarification one question at a time. Review the generated summary and source references in the private register. An unresolved expectation blocks dependent work. For authenticated shared operation, configure reviewerKeys with a PEM Ed25519 public key per QA identity. Use `pcqa signing-input --decision confirm --input .local/reply.json` to obtain the exact string. Decode the JSON string and sign its UTF-8 bytes using the reviewer's external signer. Append a base64 signature field to the unchanged reply. The epoch and activation bind decisions to this setup. Do not give the agent private signing keys. Without reviewerKeys the host must authenticate the QA actor. Protect configuration and state against unauthorized local writes.
+
+## Scoped workflow profiles
+
+The following example targets a disposable quote API. Only enable it in a test environment where the exact actions are authorized.
+
+~~~json
+{
+  "operations": ["quote"],
+  "profiles": {
+    "quote": {
+      "role": "visitor",
+      "route": "/quote",
+      "permission": "simulation",
+      "method": "POST",
+      "body": {"amount": "{amount}"},
+      "fields": ["amount"]
+    }
+  }
+}
+~~~
+
+Include /quote in the role's routes. A confirmed requirement such as “amount accepts integers 2 to 5 inclusive, valid HTTP 200, invalid HTTP 422” generates lower, upper, adjacent invalid and interior values. A profile is always selected by name. The runner does not execute model-provided code or accept model-provided URLs. Use tokenEnv referencing a PCQA_API_ environment variable if needed. Allowed permissions are read, reversible, simulation, test-data, accounts, write and cleanup. Use a configured cleanup profile and authorized cleanup case for disposable data.
+
+For browser mode replace the method and body with steps. Each step supplies action, selector and optional value. Actions include fill, click, select, check, wait and upload of synthetic text. Values can reference approved fields in braces or {run} for a synthetic identifier. Use selector at profile level for a final element and allowWrites for exact path and method pairs on the authorized origin. Test the profile first in isolation. Operation cases may use data and assertion. An assertion has kind and string value. Use status, text, absent, visible (a selector), or json with a dot path and a JSON-encoded expected value. A negative outcome is recorded separately from an uncertain write. Do not repeat an unresolved submission.
+
+To inspect a named flow before confirmation, configure discovery entries with role, route, operation and permission matching a profile. Use only discovery-safe operations. The collector records change fingerprints without creating cases. Read-only profiles and previously verified text fixes can trigger retesting. A new unexplained change requires confirmation.
+
+## Notifications and defect updates
+
+Use destinations keyed by local aliases. List authorized QA aliases in channels, and independently authorized contacts in stakeholders. Internal records are always retained. A notice is a dispatch receipt, not a human acknowledgement. Read `pcqa inbox` and use ack with a real reply. A stakeholder question uses `pcqa contact --id CHG-1 --input .local/contact.json` with a channel field. Use authorize-contact with the returned ID and revision when policy requires review. Only QA can confirm understanding. Set summaryMinutes for change digests on subsequent inspections. No routine clean-scan message is sent.
+
+| Destination kind | Additional fields | Worker environment |
+| --- | --- | --- |
+| assistant | Internal host inbox | Host reads the inbox |
+| desktop | Local OS notification | Interactive desktop |
+| slack | target channel ID | PCQA_SLACK_TOKEN |
+| teams | team and target channel ID | PCQA_GRAPH_TOKEN |
+| email | target address | PCQA_GRAPH_TOKEN |
+| github | target owner/repository | PCQA_GITHUB_TOKEN |
+| clickup | target list ID | PCQA_CLICKUP_TOKEN |
+| jira | site, target project key and issueType ID | PCQA_JIRA_EMAIL and PCQA_JIRA_TOKEN |
+
+Figma feeds use PCQA_FIGMA_TOKEN. Use least-privilege credentials for the selected account and verify provider receipts. For defects set defectDestination to a GitHub, ClickUp or Jira alias, add submit to operations and optionally update to post subsequent retest evidence as comments. Do not use a ticket-creation destination as a general notification channel unless each notification should create a ticket. External release sign-off or workflow transitions are never inferred.
+
+## Services and deployment signals
+
+Use watches to poll a JSON endpoint with type, url and an optional pointer. Enable each type in schedule.events. A GitHub watch with github set to true accepts only api.github.com. For example monitor commits/main with pointer sha for merge signals or a deployment endpoint with pointer 0.id. For build changes use a stable version field from the test application. The first poll records a reference. Later differences trigger inspections. Polling can miss intermediate revisions. Use event intake with immutable IDs for exact notifications.
+
+Review `pcqa service-plan` before an explicitly authorized `pcqa install`. Supported hosts are Windows Task Scheduler, macOS launchd and Linux user systemd. Set up browser access and credentials for the actual scheduler identity. Windows interactive jobs require a signed-in account. Linux user services use an optional private ~/.config/pcqa/ID.env file and need a persistent user session for continuous operation. Run `pcqa health` after an unattended interval. Check the last real run, gaps and delivery receipts. Use `pcqa uninstall` to remove the local registration.
+
+For a remote Linux host use `pcqa remote-plan --input .local/remote.json` with host (an existing SSH alias) and project (a lowercase slug). Review the tracked automation directory for project-specific material and confirm the exact Git commit. Add commit to the input and run provision with that file only after authorizing the transfer. The host needs pinned SSH trust, a noninteractive identity, Node, npm, Git, tar and user systemd. Provisioning creates a fresh directory, copies tracked runtime sources and builds dependencies. It refuses to overwrite an existing directory. It never transfers local state. Configure credentials, baseline and service on the remote host before relying on it. Use one authoritative worker per project. This does not purchase cloud infrastructure.
 
 ## Verification
 

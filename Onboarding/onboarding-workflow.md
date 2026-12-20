@@ -70,7 +70,7 @@ Ask where the project’s QA agent should pick up work. Offer **Use the local ta
 
 Establish on-demand, scheduled, events or combined operation. Reuse already supplied preferences; do not ask for them again. Discuss cadence/timezone, eligible repositories/PRs, evidence retention, reporting channels and accountable reviewers. Settings remain available after onboarding.
 
-Offer [Proactive Continuous QA](../automation/pcqa/README.md) independently of assigned work. It starts off. Explain the Level 4 default and overrides, agree the test environment, roles, full inspection scope, permissions, QA identities, notification destinations, host and schedule. Verify the actual host's access. Ask QA to review the first complete baseline. Declining leaves it off and available through Settings.
+Offer [Proactive Continuous QA](../automation/pcqa/README.md) independently of assigned work. It starts off. Explain the Level 4 default and overrides, agree the test environment, roles, full inspection scope, permissions, QA identities, notification destinations, host and schedule. Verify the actual host's access. Use the PCQA setup preview to gather missing settings one question at a time. Agree explicitly on optional model access, provider scopes, background registration and real recipients. Verify the worker with its own scheduled run. Ask QA to review expected inventory against the first complete baseline. Declining leaves it off and available through Settings.
 
 Offer an [encrypted project image](../automation/image/README.md). Explain that it contains credentials and session state. Confirm a separate recovery key backup, private repository and schedule before setup. Leave host settings off unless explicitly requested.
 

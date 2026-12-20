@@ -1,3 +1,4 @@
+import './pcqa-remediation.test.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
