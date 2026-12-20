@@ -1,6 +1,10 @@
 # Package notes
 
-**Version:** 1.17.0. **Created:** 22 October 2026. **Updated:** 10 December 2026. **State:** reusable workflow package.
+**Version:** 1.18.0. **Created:** 22 October 2026. **Updated:** 10 December 2026. **State:** reusable workflow package.
+
+## Version 1.18.0 — restorable project image
+
+The [project image](../automation/image/README.md) encrypts project files, paths and local state before committing to a private repository. Store the recovery key separately. Restore from a trusted checkout with a no-checkout clone. Host configuration requires explicit opt-in. This release also updates cross-spawn, hono and @hono/node-server.
 
 ## Version 1.17.0 — standard test-case tables in reviews
 
