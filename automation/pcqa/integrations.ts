@@ -13,6 +13,7 @@ export type Feed = {
   kind: 'github' | 'slack' | 'figma' | 'json';
   target: string;
   pointer?: string;
+  since?: string;
 };
 export function endpoint(raw: string) {
   const url = new URL(raw);
@@ -96,13 +97,18 @@ export async function gather(c: Config, scan: Scan, guard: () => void) {
         }
         for (const issue of issues.filter((i) => !i.pull_request))
           scan.tickets!.push({ id: issue.html_url, title: clean(issue.title) });
-        data = {
-          issues: issues.map((i) => [i.number, i.title]),
-          commits: (await api(base + '/commits?per_page=20', headers)).map((i: any) => [
-            i.sha,
-            i.commit.message,
-          ]),
-        };
+        if (feed.since && !Number.isFinite(Date.parse(feed.since))) throw Error('Invalid history start.');
+        const since = feed.since ? '&since=' + enc(new Date(feed.since).toISOString()) : '';
+        const commits: [string, string][] = [];
+        for (let page = 1; page <= 20; page++) {
+          guard();
+          const batch = await api(base + '/commits?per_page=100&page=' + page + since, headers);
+          if (!Array.isArray(batch)) throw Error('Missing commits.');
+          for (const row of batch) commits.push([row.sha, row.commit.message]);
+          if (batch.length < 100) break;
+          if (page === 20) scan.gaps.push('source:' + feed.name + ' commit limit');
+        }
+        data = { issues: issues.map((i) => [i.number, i.title]), commits };
       } else if (feed.kind === 'slack') {
         const response = await api(
           'https://slack.com/api/conversations.history?channel=' + enc(feed.target) + '&limit=15',

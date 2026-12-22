@@ -1,3 +1,4 @@
+import { conflict } from './criteria.js';
 import { assertNonsecret, requireText } from '../shared/store.js';
 import { endpoint } from './integrations.js';
 import { hash, keyOf, latest, type Change, type Config, type State, type Plan, type Check } from './model.js';
@@ -60,7 +61,10 @@ export function effective(x: Change) {
 }
 export const version = (x: Change) => hash([x.scan, x.conversation, x.sources]);
 export function gaps(x: Change) {
-  const answers = effective(x).join(' ');
+  const resolved = effective(x);
+  const contradiction = conflict(resolved);
+  if (contradiction) return [contradiction];
+  const answers = resolved.join(' ');
   const questions: string[] = [];
   if (/\b(unsure|unknown|not sure|tbd|don't know)\b/i.test(answers))
     questions.push('Which requirement resolves the outstanding uncertainty?');
@@ -118,6 +122,16 @@ export async function understand(s: State, x: Change) {
     modelRevision: version(x),
   };
 }
+export async function ticketReview(c: Config, x: Change, tickets: { id: string; title: string }[]) {
+  if (!tickets.length || c.model?.matchTickets !== true) return [];
+  const response = await reason(
+    c,
+    'Compare these tickets with the confirmed change. Return {ticketIds:string[]} listing possible duplicates from the supplied IDs only. Do not design tests or decide disposition.',
+    { tickets, requirements: x.requirements, key: x.key, detail: x.detail },
+  );
+  if (!Array.isArray(response.ticketIds)) throw Error('Incomplete inspection of ticket candidates.');
+  return tickets.filter((t) => response.ticketIds.includes(t.id)).map((t) => t.id);
+}
 export async function propose(s: State, x: Change): Promise<Plan> {
   if (x.status !== 'confirmed' || x.decision?.kind !== 'confirm') throw Error('Confirm understanding first.');
   const c = s.config!,
@@ -128,6 +142,7 @@ export async function propose(s: State, x: Change): Promise<Plan> {
     {
       keys,
       intent: x.requirements,
+      criteria: x.criteria,
       confirmedSummary: x.summary,
       operations: Object.entries(c.profiles ?? {})
         .filter(([name, p]) => keys.includes(keyOf(p)) && c.operations?.includes(name))

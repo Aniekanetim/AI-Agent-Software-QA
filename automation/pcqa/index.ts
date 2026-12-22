@@ -10,6 +10,8 @@ import {
   hash,
   actions,
   outstanding,
+  questionKey,
+  cancelObsolete,
   active,
   edit,
   latest,
@@ -80,7 +82,7 @@ export function status(s: State) {
       pending: t.pending,
     })),
     currentQuestion: outstanding(s.changes.find((x) => x.status === 'open'))?.text,
-    unread: s.notices.filter((n) => !n.acknowledged).length,
+    unread: s.notices.filter((n) => !n.acknowledged && n.state !== 'cancelled').length,
   };
 }
 async function reviewIntent(root: string, guard: () => void) {
@@ -88,6 +90,7 @@ async function reviewIntent(root: string, guard: () => void) {
   const x = state.changes.find((z) => z.status === 'open');
   if (
     !x ||
+    latest(state)?.gaps.some((g) => /^(source|context|map|board):/.test(g)) ||
     x.revision ||
     x.conversation.filter((m) => m.kind === 'question').length !==
       x.conversation.filter((m) => m.kind === 'answer').length
@@ -100,7 +103,7 @@ async function reviewIntent(root: string, guard: () => void) {
     const current = s.changes.find((z) => z.status === 'open');
     if (!current || version(current) !== v) return;
     if (result) Object.assign(current, result);
-    const missing = result?.missing[0] ?? gaps(current)[0];
+    const missing = gaps(current)[0] ?? result?.missing[0];
     if (missing) {
       if (current.conversation.some((m) => m.kind === 'question' && m.text === missing)) {
         const warning =
@@ -118,6 +121,7 @@ async function reviewIntent(root: string, guard: () => void) {
 async function deliver(root: string, guard: () => void) {
   // The run lease excludes other senders. An interrupted dispatch must be reconciled, never replayed.
   edit(root, (s) => {
+    cancelObsolete(s);
     for (const n of s.notices) if (n.state === 'sending') n.state = 'uncertain';
   });
   for (const item of read(root).notices.filter((n) => n.state === 'queued')) {
@@ -133,9 +137,16 @@ async function deliver(root: string, guard: () => void) {
         continue;
     } else if (!c.channels?.includes(item.channel)) continue;
     if (!dest && !c.adapterHash) continue;
-    edit(root, (s) => {
-      s.notices.find((n) => n.id === item.id)!.state = 'sending';
-    });
+    if (
+      !edit(root, (s) => {
+        cancelObsolete(s);
+        const notice = s.notices.find((n) => n.id === item.id);
+        if (notice?.state !== 'queued') return false;
+        notice.state = 'sending';
+        return true;
+      })
+    )
+      continue;
     try {
       const response = dest ? await send(dest, item.text, item.id) : await adapter(c, 'notify', item);
       requireText(response.reference);
@@ -365,15 +376,24 @@ export async function command(
         )
           throw Error('Contact outside authorized scope.');
         const text = x.id + ' ' + question.text;
-        if (s.notices.some((n) => n.contact && n.channel === channel && n.text === text))
+        if (s.notices.some((n) => n.contact && n.channel === channel && n.questionKey === questionKey(x)))
           throw Error('Already requested.');
-        const entry = { id: randomUUID(), text, at: now(), contact: true, channel, state: 'queued' as const };
+        const entry = {
+          id: randomUUID(),
+          text,
+          at: now(),
+          contact: true,
+          changeId: x.id,
+          questionKey: questionKey(x),
+          channel,
+          state: 'queued' as const,
+        };
         s.notices.push(entry);
         return { ...entry, revision: hash([s.epoch, channel, text]) };
       });
     }
     case 'inbox':
-      return s.notices.filter((n) => !n.acknowledged);
+      return s.notices.filter((n) => !n.acknowledged && n.state !== 'cancelled');
     case 'status':
       return status(s);
     case 'report':
@@ -478,6 +498,7 @@ export async function command(
           'reconcile',
           'delivery',
           'link',
+          'distinct',
           'settle-discovery',
         ].includes(action)
       )
@@ -486,9 +507,10 @@ export async function command(
       const result = edit(root, (s) => {
         const before = s.changes.find((x) => x.status === 'open');
         respond(s, action, reply);
+        cancelObsolete(s);
         const current = s.changes.find((x) => x.status === 'open');
         if (before !== current && current)
-          notify(s, current.id + ' ' + (outstanding(current)?.text ?? 'Resume clarification.'));
+          notify(s, current.id + ' ' + (outstanding(current)?.text ?? 'Resume clarification.'), current);
         return status(s);
       });
       if (['answer', 'correct'].includes(action)) {

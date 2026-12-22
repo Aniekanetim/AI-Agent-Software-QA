@@ -13,6 +13,7 @@ export const actions = [
   'regression',
   'submit',
   'retest',
+  'replay',
   'assessment',
   'close',
   'accounts',
@@ -60,6 +61,7 @@ export type Config = {
     permission: 'read' | 'reversible' | 'test-data' | 'simulation' | 'cleanup';
   }[];
   checksPerRun?: number;
+  workMinutes?: number;
   maxPages?: number;
   slowMs?: number;
   buildHeader?: string;
@@ -80,7 +82,10 @@ export function policy(config: Config) {
         : ['strategy', 'assessment', 'close'].includes(action)
           ? 3
           : 2;
-      return [action, config.overrides?.[action] ?? (level >= threshold ? 'auto' : 'review')];
+      return [
+        action,
+        config.overrides?.[action] ?? (action !== 'replay' && level >= threshold ? 'auto' : 'review'),
+      ];
     }),
   );
 }
@@ -154,6 +159,7 @@ export function validate(c: Config) {
   for (const prefix of c.linksUnder ?? [])
     if (!allowed(c, prefix) || !prefix.endsWith('/')) throw Error('Use an authorized directory prefix.');
   for (const n of [
+    c.workMinutes,
     c.summaryMinutes,
     c.maxStates,
     c.schedule?.minutes,
@@ -260,6 +266,7 @@ export type Change = {
   conversation: Message[];
   priorReviews?: { scan: string; summary?: string; revision?: string; conversation: Message[] }[];
   requirements?: string[];
+  criteria?: { id: string; text: string; assertion?: Check['assertion'] }[];
   evidence?: string;
   summary?: string;
   revision?: string;
@@ -276,6 +283,7 @@ export type Change = {
   classification?: string;
 };
 export type Check = {
+  criteria?: string[];
   role: string;
   route: string;
   expected: string;
@@ -283,7 +291,7 @@ export type Check = {
   operation?: string;
   regression?: boolean;
   assertion?: {
-    kind: 'status' | 'json' | 'absent' | 'rendered' | 'enabled' | 'text' | 'visible';
+    kind: 'status' | 'json' | 'absent' | 'not-rendered' | 'rendered' | 'enabled' | 'text' | 'visible';
     path?: string;
     value: string;
   };
@@ -309,6 +317,8 @@ export type Task = {
   ticket?: string;
 
   priorityOverride?: number;
+  ticketReview?: { ids: string[]; revision: string };
+  distinctTickets?: string;
   investigation?: string;
   verified?: { build: string; at: string; basis: string; scan: string };
   synced?: number;
@@ -320,17 +330,20 @@ export type Result = {
   actual: string;
   passed: boolean;
   scan: string;
+  basis?: string;
 };
 export type Notice = {
   id: string;
   at: string;
   text: string;
   channel: string;
-  state: 'queued' | 'sending' | 'accepted' | 'delivered' | 'uncertain';
+  state: 'queued' | 'sending' | 'accepted' | 'delivered' | 'uncertain' | 'cancelled';
   receipt?: string;
   deliveryEvidence?: string;
   acknowledged?: Message;
   contact?: boolean;
+  changeId?: string;
+  questionKey?: string;
   approvedEpoch?: number;
 };
 export type State = {
@@ -384,13 +397,31 @@ export function active(s: State) {
   if (!s.config || s.mode !== 'active') throw Error('PCQA is off or paused.');
   return s.config;
 }
-export function notify(s: State, text: string) {
+export function questionKey(x: Change) {
+  return hash([x.id, x.scan, x.conversation.length, outstanding(x)]);
+}
+export function cancelObsolete(s: State) {
+  const current = s.changes.find((x) => x.status === 'open');
+  for (const n of s.notices)
+    if (
+      n.state === 'queued' &&
+      (n.changeId || n.contact) &&
+      (!current ||
+        current.id !== n.changeId ||
+        !outstanding(current) ||
+        n.questionKey !== questionKey(current))
+    ) {
+      n.state = 'cancelled';
+    }
+}
+export function notify(s: State, text: string, change?: Change) {
   for (const channel of new Set(['internal', ...(s.config?.channels ?? [])])) {
     s.notices.push({
       id: randomUUID(),
       at: now(),
       text,
       channel,
+      ...(change ? { changeId: change.id, questionKey: questionKey(change) } : {}),
       state: channel === 'internal' ? 'delivered' : 'queued',
     });
   }

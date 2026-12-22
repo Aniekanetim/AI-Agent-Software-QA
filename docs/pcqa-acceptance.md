@@ -56,6 +56,23 @@ The [PCQA regression suite](../automation/tests/pcqa-remediation.test.ts) exerci
 
 These are controlled checks. The observed inventory bounds coverage. Unmapped business rules need explicit sources and journeys. Title matching produces candidates for QA review. It cannot establish semantic identity for every ticket.
 
+## Third audit acceptance scenarios
+
+The [independent command-level suite](../automation/tests/pcqa-acceptance.test.ts) starts a disposable HTTP application and uses the same command interface as the worker. It derives expected outcomes from the test scenario and observes requests, decisions and recorded attempts. It uses an isolated provider fixture for matching. No external credentials are necessary.
+
+| Phase | Requirements | What the test or review establishes |
+| --- | --- | --- |
+| Q | 10, 11, 12, 15, 24 | Opposing statements block confirmation. Corrected rules can proceed. A wrong literal or unrelated HTTP status cannot verify a confirmed text or JSON outcome. |
+| R | 15, 24, 29 | Chrome rejects a transparent ancestor and verifies the subsequent visible fix. The test uses the current viewport. |
+| S | 14, 17, 22, 24, 32 | A split attempt restarts when an earlier label changes. An expired prerequisite blocks the dependent task. Fresh regression cases use the right scope. |
+| T | 1, 2, 3, 4, 8, 9, 31 | Missing supporting information is identified before intent review. A keyboard-focusable custom control exposes a changed scripted view. Validate inventory against independently maintained maps for the adopting project. |
+| U | 15, 16, 28, 29, 30 | An approved GET operation can be retested after a same-build fix. A successful POST is held for replay review. |
+| V | 13, 20, 21 | A queued request for a resolved question receives no delivery receipt. Delivery already completed cannot be recalled. |
+| W | 19, 32 | A late model match blocks execution, a stale disposition is rejected and a scoped decision allows distinct work. Check and time budgets bound scheduling between actions. |
+| X | 5, 6, 7, 18, 23, 25, 26, 27 and the full matrix | Run the new suite alongside existing lifecycle, service-plan, onboarding, no-test, isolated board, Level 4, clean-clone and pipeline regressions. |
+
+Run npm test for repository checks. With Chromium configured, set PCQA_TEST_BROWSER=1 and run node .local/build/automation/tests/pcqa.test.js for browser-enabled coverage. The controlled checks do not establish exhaustive discovery of an arbitrary product, universal natural-language understanding or live provider delivery.
+
 ## Before operational sign-off
 
 Use a disposable test deployment, dedicated accounts and controlled notification recipients. Verify measured versus expected coverage, denied operations, role isolation, actor authentication, duplicate handling, restart recovery, cost and rate limits. Run a real model conversation with deliberate contradictions. Confirm the planner stays idle until the correct QA decision. Exercise a deployment during execution and independently verify destination receipts and cleanup. Keep release authorization separate from internal task closure.

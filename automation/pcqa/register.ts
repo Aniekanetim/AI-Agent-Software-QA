@@ -1,3 +1,4 @@
+import { criteria, conflict } from './criteria.js';
 import { authenticate } from './runtime.js';
 import { matches, priority as score, related } from './knowledge.js';
 import { effective, gaps, version } from './reasoning.js';
@@ -96,7 +97,7 @@ function ask(x: Change) {
 }
 export function basis(s: State, x: Change) {
   const o = s.known[x.key];
-  return hash([x.id, x.scan, x.summary, x.sources, o?.build, o?.facts[x.facet], x.conversation]);
+  return hash([x.id, x.scan, x.criteria, x.summary, x.sources, o?.build, o?.facts[x.facet], x.conversation]);
 }
 export function evidenceKey(scan: Scan) {
   return hash([
@@ -119,6 +120,13 @@ export function record(s: State, scan: Scan) {
     return;
   }
   const evidence = evidenceKey(scan);
+  const missing = scan.gaps.filter((g) => /^(source|context|map|board):/.test(g));
+  const initial = (x: Change) =>
+    missing.length
+      ? 'Supporting information unavailable (' +
+        missing.join(', ') +
+        '). Which source should be restored before clarification?'
+      : ask(x);
   for (const o of scan.observations) {
     const key = keyOf(o),
       old = s.known[key];
@@ -158,9 +166,13 @@ export function record(s: State, scan: Scan) {
       delete x.summary;
       delete x.analysis;
       delete x.modelRevision;
+      delete x.criteria;
       delete x.requirements;
       x.conversation.push(
-        message('question', 'Supporting evidence changed. What is the current requirement?'),
+        message(
+          'question',
+          missing.length ? initial(x) : 'Supporting evidence changed. What is the current requirement?',
+        ),
       );
       notify(s, x.id + ' supporting evidence changed. Review the latest sources before confirming.');
     }
@@ -264,7 +276,7 @@ export function record(s: State, scan: Scan) {
                   : 'added',
       };
       x.suggested = matches(x.key + ' ' + x.detail, scan);
-      x.conversation.push(message('question', ask(x)));
+      x.conversation.push(message('question', initial(x)));
       s.changes.push(x);
       const first = s.changes.find((item) => item.status === 'open');
       notify(
@@ -272,6 +284,7 @@ export function record(s: State, scan: Scan) {
         first === x
           ? x.id + ' ' + x.conversation[0]!.text
           : x.id + ' detected at ' + x.key + '. Clarification queued.',
+        first === x ? x : undefined,
       );
     }
   }
@@ -296,6 +309,21 @@ export function record(s: State, scan: Scan) {
       continue;
     }
     const x = s.changes.find((x) => x.id === t.change)!;
+    if (
+      t.basis !== snapshot(s, x) &&
+      x.status === 'confirmed' &&
+      !t.pending &&
+      x.evidence === evidence &&
+      scan.observations.some((o) => keyOf(o) === x.key) &&
+      s.known[x.key]?.facts[x.facet] === x.after
+    ) {
+      // Never carry passes from another application snapshot into a resumed attempt.
+      t.attempt++;
+      t.approvals = {};
+      t.basis = snapshot(s, x);
+      t.status = 'retest';
+      t.history.push(message('snapshot-invalidated', scan.id));
+    }
     if (t.basis !== snapshot(s, x)) {
       if (t.status !== 'blocked') notify(s, t.id + ' dependent evidence changed. Reopen understanding.');
       t.status = 'blocked';
@@ -309,11 +337,7 @@ export function snapshot(s: State, x: Change) {
     x.revision,
     latest(s)?.map,
     latest(s)?.deployment,
-    ...[x.key, ...related(s, x.key)].map((k) => [
-      k,
-      s.known[k]?.build,
-      k === x.key ? s.known[k]?.facts[x.facet] : s.known[k]?.facts,
-    ]),
+    ...[x.key, ...related(s, x.key)].map((k) => [k, s.known[k]?.build, s.known[k]?.facts]),
   ]);
 }
 export function token(s: State, t: Task, action: Action) {
@@ -390,6 +414,12 @@ export function respond(s: State, kind: string, r: Reply) {
   }
   const t = s.board.find((t) => t.id === r.id);
   if (t) {
+    if (kind === 'distinct' && t.ticketReview && r.revision === t.ticketReview.revision && !t.pending) {
+      t.distinctTickets = r.revision;
+      t.history.push({ ...receipt, text: t.ticketReview.ids.join(', ') + ' - ' + receipt.text });
+      delete t.ticketReview;
+      return;
+    }
     if (kind === 'link' && r.ticket && !t.pending && t.status !== 'superseded') {
       requireText(r.ticket);
       t.linked = r.ticket;
@@ -432,6 +462,7 @@ export function respond(s: State, kind: string, r: Reply) {
     if (old?.pending) throw Error('Reconcile pending operation first.');
     if (old) old.status = 'superseded';
     x.status = 'open';
+    delete x.criteria;
     delete x.requirements;
     delete x.revision;
     delete x.summary;
@@ -459,15 +490,28 @@ export function respond(s: State, kind: string, r: Reply) {
     )
       throw Error('Ask the next question first.');
     if (kind === 'correct' && r.replaces !== undefined) receipt.replaces = r.replaces;
+    const pendingConflict = conflict(effective(x));
+    if (pendingConflict && kind === 'answer' && x.conversation.at(-1)?.text === pendingConflict)
+      throw Error('Use correct with the answer number in replaces to resolve this conflict.');
     x.conversation.push(receipt);
+    if (
+      kind === 'correct' &&
+      pendingConflict &&
+      x.conversation.at(-2)?.text === pendingConflict &&
+      !conflict(effective(x))
+    ) {
+      const prompt = x.conversation.at(-2)!;
+      prompt.kind = 'resolved-conflict';
+    }
     effective(x);
+    delete x.criteria;
     delete x.requirements;
     delete x.summary;
     delete x.revision;
     if (x.conversation.filter((m) => m.kind === 'answer').length === 1 && kind === 'answer') {
       const question = ask(x);
       x.conversation.push(message('question', question));
-      notify(s, x.id + ' ' + question);
+      notify(s, x.id + ' ' + question, x);
     }
     return;
   }
@@ -530,7 +574,7 @@ export function clarify(s: State, id: string, question?: string) {
     x.conversation.push(message('question', question));
     delete x.summary;
     delete x.revision;
-    notify(s, x.id + ' ' + question);
+    notify(s, x.id + ' ' + question, x);
     return;
   }
   if (count('answer') < 2) throw Error('Clarify intent and constraints first.');
@@ -538,7 +582,10 @@ export function clarify(s: State, id: string, question?: string) {
   if (unresolved.length) throw Error('Resolve remaining information: ' + unresolved[0]);
   if (s.config!.model && (x.modelRevision !== version(x) || x.missing?.length))
     throw Error('Resolve the outstanding reasoning review.');
+  if (latest(s)!.gaps.some((g) => /^(source|context|map|board):/.test(g)))
+    throw Error('Restore missing evidence before confirmation.');
   x.requirements = effective(x);
+  x.criteria = criteria(x.id, x.requirements);
   x.evidence = evidenceKey(latest(s)!);
   x.suggested = [
     ...new Set([
@@ -549,7 +596,7 @@ export function clarify(s: State, id: string, question?: string) {
   x.summary = [
     'Observed ' + x.classification + ': ' + (x.detail || x.facet),
     'Intent: ' + (x.analysis ?? x.requirements[0]),
-    ...x.requirements.map((answer, i) => 'Requirement ' + (i + 1) + ' - ' + answer),
+    ...x.criteria.map((rule) => rule.id + ' - ' + rule.text),
     'Possible ticket matches: ' + (x.suggested?.join(', ') || 'none'),
     x.key + ' ' + x.facet + ' scan ' + x.scan + ' build ' + s.known[x.key]!.build,
     ...x.sources,

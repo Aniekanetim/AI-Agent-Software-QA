@@ -185,6 +185,25 @@ export function verificationBasis(s: State, key: string) {
     related(s, key).map((k) => [k, s.known[k]?.facts, s.known[k]?.build]),
   ]);
 }
+export function currentVerification(s: State, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id)) return false;
+  const t = s.board.find((t) => t.id === id);
+  const x = s.changes.find((x) => x.id === t?.change);
+  if (!t?.verified || !t.plan || t.status !== 'closed' || x?.status !== 'confirmed' || !s.known[x.key])
+    return false;
+  const obs = latest(s);
+  const basis = verificationBasis(s, x.key);
+  const results = t.results.filter((r) => r.attempt === t.attempt);
+  return (
+    t.verified.build === s.known[x.key]!.build &&
+    t.verified.basis === basis &&
+    t.plan.cases.every((_, i) => results.some((r) => r.index === i && r.passed && r.basis === basis)) &&
+    [x.key, ...related(s, x.key)].every(
+      (k) => obs?.observations.some((o) => keyOf(o) === k) && !obs.gaps.some((g) => g.startsWith(k + '#')),
+    ) &&
+    t.depends.every((parent) => currentVerification(s, parent, new Set([...seen, id])))
+  );
+}
 export function history(s: State, since?: string) {
   const cutoff = since ? Date.parse(since) : 0;
   if (!Number.isFinite(cutoff)) throw Error('Supply an ISO time.');
@@ -207,16 +226,7 @@ export function history(s: State, since?: string) {
       .map((t) => ({
         id: t.id,
         ...t.verified,
-        current:
-          t.verified!.build === o.build &&
-          t.status === 'closed' &&
-          t.verified!.basis === verificationBasis(s, key) &&
-          [key, ...related(s, key)].every(
-            (k) =>
-              latest(s)?.observations.some((o) => keyOf(o) === k) &&
-              !latest(s)?.gaps.some((g) => g.startsWith(k + '#')),
-          ) &&
-          current.some((x) => x.id === t.change && x.status === 'confirmed'),
+        current: currentVerification(s, t.id),
       }));
     return {
       key,

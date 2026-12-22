@@ -100,6 +100,17 @@ export async function session(
       acceptDownloads: false,
       permissions: [],
     });
+    if (!profile && c.explore !== false)
+      await context.addInitScript(() => {
+        const observed = new WeakSet<EventTarget>();
+        Object.defineProperty(window, '__pcqaInteractive', { value: observed });
+        const original = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function (type, listener, options) {
+          if (this instanceof Element && /^(click|dblclick|keydown|keyup|pointerup|touchend)$/.test(type))
+            observed.add(this);
+          return original.call(this, type, listener, options);
+        };
+      });
     await context.routeWebSocket('**/*', (socket) => socket.close());
     await context.route('**/*', (route) => {
       const request = route.request(),
@@ -330,17 +341,36 @@ export async function collect(root: string, state: State, trigger: string, guard
           for (const gap of gaps) scan.gaps.push(keyOf(o) + '#' + gap);
           // Only a previously confirmed, failed assertion can identify a fix candidate.
           for (const task of state.board.filter((t) => t.status === 'defect')) {
-            task.plan?.cases.forEach((k, i) => {
+            for (const [i, k] of (task.plan?.cases ?? []).entries()) {
               if (
-                keyOf(k) === keyOf(o) &&
-                (k.contains || k.assertion) &&
-                !k.operation &&
-                (k.assertion?.kind !== 'rendered' || displayed !== undefined) &&
-                assertion(k, Number(o.facts.status), body, false, displayed) &&
-                task.results.some((r) => r.attempt === task.attempt && r.index === i && !r.passed)
+                keyOf(k) !== keyOf(o) ||
+                !task.results.some((r) => r.attempt === task.attempt && r.index === i && !r.passed)
               )
-                (scan.matches ??= []).push(task.id + ':' + i);
-            });
+                continue;
+              const p = k.operation ? c.profiles?.[k.operation] : undefined;
+              let passed = false;
+              if (k.operation) {
+                if (
+                  p?.permission !== 'read' ||
+                  !c.operations?.includes(k.operation) ||
+                  ['retest', 'execute', 'data', ...(k.regression ? ['regression'] : [])].some(
+                    (a) => policy(c)[a] !== 'auto',
+                  )
+                )
+                  continue;
+                guard();
+                passed = (await journey(root, c, p, k, scan.id + ':probe:' + task.id + ':' + i, guard))
+                  .passed;
+              } else if (k.contains || k.assertion) {
+                if (
+                  (k.assertion?.kind === 'rendered' || k.assertion?.kind === 'not-rendered') &&
+                  displayed === undefined
+                )
+                  continue;
+                passed = assertion(k, Number(o.facts.status), body, false, displayed);
+              }
+              if (passed) (scan.matches ??= []).push(task.id + ':' + i);
+            }
           }
           if (o.facts.status === '404' && !state.known[keyOf(o)]) throw Error('Unverified route.');
           scan.observations.push(o);

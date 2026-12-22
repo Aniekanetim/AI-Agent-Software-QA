@@ -1,12 +1,20 @@
+import { trace } from './criteria.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { boardFiles, boardRoot } from '../board/layout.js';
 import { renderCaseTable } from '../execution/table.js';
 import { requireText } from '../shared/store.js';
-import { verificationBasis, related, priority, matches as matchTickets } from './knowledge.js';
-import { boundaryPlan, propose, diagnose } from './reasoning.js';
+import {
+  inventory,
+  currentVerification,
+  verificationBasis,
+  related,
+  priority,
+  matches as matchTickets,
+} from './knowledge.js';
+import { ticketReview, boundaryPlan, propose, diagnose } from './reasoning.js';
 import { assertion } from './journey.js';
-import { send } from './integrations.js';
+import { gather, send } from './integrations.js';
 import { adapter, observe, session, journey } from './inspect.js';
 import {
   active,
@@ -25,6 +33,7 @@ import {
   type Check,
   type Config,
   type Plan,
+  type Scan,
   type State,
   type Task,
 } from './model.js';
@@ -69,8 +78,7 @@ function ready(s: State, id: string) {
     throw Error('Current change confirmation required.');
   if (t.pending || ['linked', 'superseded', 'closed', 'defect'].includes(t.status))
     throw Error('Task unavailable.');
-  if (t.depends.some((id) => !s.board.some((t) => t.id === id && t.status === 'closed')))
-    throw Error('Dependency pending.');
+  if (t.depends.some((id) => !currentVerification(s, id))) throw Error('Dependency pending.');
   const scan = latest(s)!;
   if (
     !x.requirements ||
@@ -100,23 +108,7 @@ export function design(s: State, id: string, plan: Plan) {
   requireText(plan.strategy);
   if (!Array.isArray(plan.cases) || !plan.cases.some((k) => keyOf(k) === x.key && !k.regression))
     throw Error('Cover the confirmed change.');
-  const display =
-    x.requirements
-      ?.map((text) => /\b(?:must|should) (?:display|show) "([^"]+)"/i.exec(text)?.[1])
-      .filter(Boolean) ?? [];
-  if (
-    display.some(
-      (value) =>
-        !plan.cases.some(
-          (k) =>
-            !k.regression &&
-            keyOf(k) === x.key &&
-            k.assertion?.kind === 'rendered' &&
-            k.assertion.value === value,
-        ),
-    )
-  )
-    throw Error('Agent design required. Confirmed display text needs a rendered assertion.');
+  trace(x, plan, boundaryPlan(s, x));
   for (const k of plan.cases) {
     requireText(k.expected);
     if (
@@ -130,7 +122,11 @@ export function design(s: State, id: string, plan: Plan) {
       throw Error('Outside confirmed scope.');
     if (k.assertion) {
       const a = k.assertion;
-      if (!['text', 'status', 'visible', 'enabled', 'rendered', 'json', 'absent'].includes(a.kind))
+      if (
+        !['text', 'status', 'visible', 'enabled', 'rendered', 'not-rendered', 'json', 'absent'].includes(
+          a.kind,
+        )
+      )
         throw Error('Unknown assertion.');
       requireText(a.value);
       if (a.kind === 'json') {
@@ -146,7 +142,7 @@ export function design(s: State, id: string, plan: Plan) {
     )
       throw Error('Agent design required. Use browser evidence for display.');
     if (
-      k.assertion?.kind === 'rendered' &&
+      (k.assertion?.kind === 'rendered' || k.assertion?.kind === 'not-rendered') &&
       (!c.browser || (k.operation && !c.profiles?.[k.operation]?.steps))
     )
       throw Error('Incomplete inspection. Browser rendering required.');
@@ -191,12 +187,16 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
     if (k.operation === 'submit' || !c.operations?.includes(k.operation)) throw Error('Operation disabled.');
     const p = c.profiles?.[k.operation];
     if (p) {
-      if (s.known[keyOf(k)]!.build) {
+      {
         const role = c.roles.find((r) => r.id === k.role)!;
         const ctx = await session(root, c, role);
         try {
           const fresh = await observe(c, role, k.route, ctx, guard);
-          if (fresh.observation.build !== s.known[keyOf(k)]!.build)
+          const previous = s.known[keyOf(k)]!;
+          const same = Object.entries(previous.facts).every(
+            ([name, value]) => name.startsWith('workflow:') || fresh.observation.facts[name] === value,
+          );
+          if (fresh.gaps.length || !same || fresh.observation.build !== previous.build)
             throw Error('Application changed. Inspect again.');
         } finally {
           await ctx?.browser()?.close();
@@ -241,38 +241,74 @@ function availableTickets(root: string, x: Change) {
 // More complex intent belongs to the trusted planning host, never to an inferred baseline.
 function textPlan(s: State, x: Change): Plan | undefined {
   const answers = x.requirements ?? [];
-  const match = /^(?:the (?:page|screen) )?(?:should|must) (?:display|show|contain) "([^"\n]+)"[.]?$/i.exec(
-    answers[0]?.trim() ?? '',
-  );
+  const rules = x.criteria?.filter((rule) => rule.assertion) ?? [];
   if (
-    !match ||
-    !/^(none|no exceptions|all (users|members|roles))[.!]?$/i.test(answers[1]?.trim() ?? '') ||
-    answers.length !== 2
+    !rules.length ||
+    answers.length !== 2 ||
+    !/^(none|no exceptions|all (users|members|roles))[.!]?$/i.test(answers[1]?.trim() ?? '')
+  )
+    return;
+  if (
+    !/^(?:(?:the (?:page|screen) )?(?:should|must) (?:(?:never|not) )?(?:(?:display|show|contain|include) "[^"\n]+"|return HTTP \d{3})[.]?|[\w.]+ must equal JSON .+)$/i.test(
+      answers[0]!.trim(),
+    )
   )
     return;
   const { role, route } = s.known[x.key]!;
-  const cases: Check[] = [
-    {
-      role,
-      route,
-      expected: answers[0]!,
-      assertion: { kind: /\bcontain /i.test(answers[0]!) ? 'text' : 'rendered', value: match[1]! },
-    },
-  ];
+  const cases: Check[] = rules.map((rule) => ({
+    role,
+    route,
+    expected: rule.text,
+    assertion: rule.assertion,
+    criteria: [rule.id],
+  }));
   for (const key of related(s, x.key)) {
     for (const t of s.board.filter(
       (t) => t.status === 'closed' && s.changes.some((z) => z.id === t.change && z.status === 'confirmed'),
     )) {
       for (const k of t.plan?.cases ?? [])
-        if (keyOf(k) === key && !k.operation && !k.regression) cases.push({ ...k, regression: true });
+        if (keyOf(k) === key && !k.operation && !k.regression)
+          cases.push({ ...k, criteria: undefined, regression: true });
     }
     if (!cases.some((k) => keyOf(k) === key)) return;
   }
   return {
     impact: x.key + ' and configured dependencies',
-    strategy: 'Check the confirmed text and previously verified dependent text requirements.',
+    strategy: 'Check the confirmed outcome and the verified dependent expectations.',
     cases,
   };
+}
+
+async function reconcileCandidates(
+  root: string,
+  c: Config,
+  x: Change,
+  t: Task,
+  scan: Scan,
+  guard: () => void,
+) {
+  const tickets = scan.tickets ?? [];
+  const revision = hash([t.id, t.basis, tickets]);
+  if (!tickets.length || revision === t.distinctTickets) return;
+  const terms = matchTickets([x.key, x.detail, ...(x.requirements ?? [])].join(' '), scan);
+  const changed = c.model?.matchTickets === true && x.ticketSnapshot !== hash(tickets);
+  const semantic = changed ? await ticketReview(c, x, tickets) : [];
+  guard();
+  const ids = [...new Set([...terms, ...semantic])].filter(
+    (id) => id !== t.ticket && !x.suggested?.includes(id),
+  );
+  if (ids.length) {
+    edit(root, (state) => {
+      ready(state, t.id).t.ticketReview = { ids, revision };
+    });
+    throw Error('Review required for new ticket matches ' + ids.join(', '));
+  }
+  if (changed || t.ticketReview)
+    edit(root, (state) => {
+      const current = ready(state, t.id);
+      delete current.t.ticketReview;
+      current.x.ticketSnapshot = hash(tickets);
+    });
 }
 
 async function advance(root: string, id: string, guard: () => void, capacity: { remaining: number }) {
@@ -280,6 +316,8 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
   const s = read(root),
     epoch = s.epoch;
   const { t, c, x, scan } = ready(s, id);
+  // A pending design can predate an upgrade. Validate it again before using its results.
+  if (t.plan) trace(x, t.plan, boundaryPlan(s, x));
   const matches = availableTickets(root, x);
   if (matches.length) {
     edit(root, (s) => {
@@ -289,12 +327,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
     });
     return false;
   }
-  if (s.runs.at(-1)?.tickets?.length) {
-    const candidates = matchTickets([x.key, x.detail, ...(x.requirements ?? [])].join(' '), scan).filter(
-      (id) => id !== t.ticket && !x.suggested?.includes(id),
-    );
-    if (candidates.length) throw Error('Review required for new ticket matches ' + candidates.join(', '));
-  }
+  await reconcileCandidates(root, c, x, t, scan, guard);
   if (!t.plan) {
     planningGate(s, t);
     const native = c.model ? await propose(s, x) : (boundaryPlan(s, x) ?? textPlan(s, x));
@@ -312,6 +345,9 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
     return true;
   }
   const results = t.results.filter((r) => r.attempt === t.attempt);
+  const evidenceBasis = verificationBasis(s, x.key);
+  if (results.some((r, i) => r.index !== i || r.basis !== evidenceBasis))
+    throw Error('Application changed. Restart this attempt.');
   const index = results.length,
     k = t.plan.cases[index];
   if (k && capacity.remaining <= 0) return false;
@@ -319,7 +355,20 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
   const update =
     !k && !!t.ticket && t.attempt > 1 && t.synced !== t.attempt && !!c.operations?.includes('update');
   const profile = c.profiles?.[k?.operation ?? ''];
+  const repeatedWrite =
+    k?.operation &&
+    profile?.permission !== 'read' &&
+    t.results.some((r) => r.index === index && r.attempt < t.attempt);
   const submit = !k && failed && !!c.operations?.includes('submit') && !t.ticket;
+  if (submit) {
+    // Board contents may change during the execution of a long plan.
+    const fresh: Scan = { ...scan, gaps: [], sources: [], tickets: [], inputs: [] };
+    await inventory(root, c, fresh);
+    await gather({ ...c, feeds: c.feeds?.filter((f) => f.kind === 'github') }, fresh, guard);
+    guard();
+    if (fresh.gaps.length) throw Error('Incomplete inspection before defect submission.');
+    await reconcileCandidates(root, c, x, t, fresh, guard);
+  }
   const key = hash([id, t.attempt, index, t.basis, hash(t.plan)]);
   const checks: Action[] = k
     ? [
@@ -328,6 +377,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
         'data',
         'execute',
         ...(k.operation ? operationActions(profile?.permission ?? 'write') : []),
+        ...(repeatedWrite ? ['replay' as const] : []),
         ...(k.regression ? ['regression' as const] : []),
         ...(t.attempt > 1 ? ['retest' as const] : []),
       ]
@@ -372,7 +422,15 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
     const target = s.board.find((task) => task.id === id)!;
     target.history.push(message('outcome', key));
     delete target.pending;
-    if (outcome) target.results.push({ ...outcome, attempt: t.attempt, index, at: now(), scan: scan.id });
+    if (outcome)
+      target.results.push({
+        ...outcome,
+        basis: evidenceBasis,
+        attempt: t.attempt,
+        index,
+        at: now(),
+        scan: scan.id,
+      });
     if (submit) target.ticket = response.reference;
     if (update) {
       target.synced = t.attempt;
@@ -384,6 +442,13 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
     }
     if (target.status !== 'running' || s.epoch !== epoch || s.mode !== 'active') return;
     if (!k) {
+      if (
+        !target.plan ||
+        target.plan.cases.length !== results.length ||
+        verificationBasis(s, x.key) !== evidenceBasis ||
+        target.depends.some((id) => !currentVerification(s, id))
+      )
+        throw Error('Application changed. Recheck evidence.');
       if (!failed)
         target.verified = {
           build: s.known[x.key]!.build,
@@ -407,15 +472,37 @@ export async function work(root: string, guard: () => void) {
       state,
       state.changes.find((x) => x.id === t.change)!,
     );
+  const deadline = Date.now() + (state.config?.workMinutes ?? Infinity) * 60000;
   const capacity = { remaining: state.config?.checksPerRun ?? Infinity };
   const remaining = (t: Task) =>
     (t.plan?.cases.length ?? 1) - t.results.filter((r) => r.attempt === t.attempt).length;
-  const queue = state.board.sort((a, b) => rank(b) - rank(a) || remaining(a) - remaining(b));
-  for (const task of queue) {
+  // A high priority dependent lends its priority to its prerequisite.
+  const ranks = new Map(state.board.map((t) => [t.id, rank(t)]));
+  for (const task of [...state.board].reverse()) {
+    if (['linked', 'closed', 'superseded', 'defect'].includes(task.status)) continue;
+    for (const dep of task.depends) ranks.set(dep, Math.max(ranks.get(dep) ?? 0, ranks.get(task.id)!));
+  }
+  const queue = state.board.sort(
+    (a, b) => ranks.get(b.id)! - ranks.get(a.id)! || remaining(a) - remaining(b),
+  );
+  const ordered: Task[] = [];
+  const seen = new Set<string>();
+  const enqueue = (task: Task) => {
+    if (seen.has(task.id)) return;
+    seen.add(task.id);
+    for (const id of task.depends) {
+      const prerequisite = state.board.find((t) => t.id === id);
+      if (prerequisite) enqueue(prerequisite);
+    }
+    ordered.push(task);
+  };
+  queue.forEach(enqueue);
+  for (const task of ordered) {
+    if (Date.now() >= deadline) break;
     if (task.pending || ['linked', 'closed', 'superseded', 'defect'].includes(task.status)) continue;
     try {
       if (capacity.remaining <= 0 && (!task.plan || remaining(task) > 0)) continue;
-      while (await advance(root, task.id, guard, capacity)) guard();
+      while (Date.now() < deadline && (await advance(root, task.id, guard, capacity))) guard();
     } catch (error) {
       guard();
       edit(root, (s) => {

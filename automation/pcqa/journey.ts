@@ -55,15 +55,45 @@ export function validateProfiles(c: Config) {
 export async function rendered(page: Page, selector = 'body') {
   const scope = page.locator(selector);
   if (!(await scope.isVisible())) return '';
-  return (await scope.innerText()).replace(/\s+/g, ' ').trim();
+  return scope.evaluate((root) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const parts: string[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (!el || !n.textContent?.trim()) continue;
+      const css = getComputedStyle(el);
+      if (
+        !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+        css.color === 'rgba(0, 0, 0, 0)' ||
+        css.fontSize === '0px'
+      )
+        continue;
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const shown = [...range.getClientRects()].some((rect) => {
+        if (!rect.width || !rect.height) return false;
+        const x = rect.left + rect.width / 2,
+          y = rect.top + rect.height / 2;
+        if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight) return false;
+        const hit = document.elementFromPoint(x, y);
+        return hit === el || (!!hit && el.contains(hit));
+      });
+      if (shown) parts.push(n.textContent);
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  });
 }
 export function assertion(k: Check, status: number, body: string, visible = false, displayed?: string) {
   const a = k.assertion;
   if (!a) return status < 400 && body.includes(k.contains!);
   if (a.kind === 'status') return status === Number(a.value);
-  if (a.kind === 'rendered') {
+  if (a.kind === 'rendered' || a.kind === 'not-rendered') {
     if (displayed === undefined) throw Error('Incomplete inspection. Browser rendering required.');
-    return status >= 200 && status < 300 && displayed.includes(a.value);
+    return (
+      status >= 200 &&
+      status < 300 &&
+      (a.kind === 'rendered' ? displayed.includes(a.value) : !displayed.includes(a.value))
+    );
   }
   if (a.kind === 'visible' || a.kind === 'enabled') return status < 400 && visible;
   if (a.kind === 'json') {
@@ -139,11 +169,21 @@ export async function perform(
       }
       if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
       body = await rendered(page, p.selector);
-      if (k.assertion?.kind === 'enabled') {
+      if (k.assertion?.kind === 'enabled' || k.assertion?.kind === 'visible') {
         const element = page.locator(k.assertion.value);
-        visible = (await element.isVisible()) && (await element.isEnabled());
+        visible =
+          (await element.isVisible()) &&
+          (await element.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return (
+              el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+              !!hit &&
+              el.contains(hit)
+            );
+          })) &&
+          (k.assertion.kind !== 'enabled' || (await element.isEnabled()));
       }
-      if (k.assertion?.kind === 'visible') visible = await page.locator(k.assertion.value).isVisible();
     } finally {
       await page.close();
     }
@@ -192,7 +232,8 @@ export async function expand(
   guard: () => void,
   mapped: string[] = [],
 ) {
-  const selector = '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a)';
+  const selector =
+    '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a),[tabindex]:not(a,input,textarea,select,[tabindex="-1"]),[role=menuitem],[role=switch],[role=link]:not(a)';
   const navigable = (item: ReturnType<Page['locator']>) =>
     item.evaluate((n) => {
       if (n.closest('form') || n.hasAttribute('form') || n.matches('[type=submit],[type=reset]'))
@@ -251,6 +292,17 @@ export async function expand(
       };
       const controls =
         'iframe,canvas,input:not([type=hidden],[type=button]),select,textarea,[contenteditable=true]';
+      // Account for listeners on custom controls without activating unknown operations.
+      const untracked = await page.evaluate((selector) => {
+        const observed = (window as Window & { __pcqaInteractive?: WeakSet<EventTarget> }).__pcqaInteractive;
+        return [...document.querySelectorAll('*')].some(
+          (el) =>
+            observed?.has(el) &&
+            !el.matches(selector + ',a,input,textarea,select') &&
+            el.getClientRects().length > 0,
+        );
+      }, selector);
+      if (untracked) incomplete = true;
       const fields = page.locator(controls);
       for (let j = 0; j < (await fields.count()); j++) {
         if ((await fields.nth(j).isVisible()) && !(await covered(controls, j))) incomplete = true;
