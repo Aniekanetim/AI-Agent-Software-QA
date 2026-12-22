@@ -64,7 +64,7 @@ const plan: Plan = {
   cases: [{ role: 'member', route: '/', expected: 'Welcome back', contains: 'Welcome back' }],
 };
 async function confirm(f: Awaited<ReturnType<typeof fixture>>, id = 'CHG-1') {
-  await f.review('answer', id, 'Welcome back should appear');
+  await f.review('answer', id, 'Must contain Welcome back');
   await f.review('answer', id, 'All members');
   await f.invoke('summary', {}, id);
   await f.review('confirm', id, 'Correct', {
@@ -127,7 +127,7 @@ test('no draft before confirmation, separate conversations, stale decisions, con
   assert.throws(() => clarify(s, 'CHG-1'));
   assert.throws(() => respond(s, 'confirm', { ...reply, id: 'CHG-1' }));
   await review('defer', 'CHG-2');
-  await review('answer', 'CHG-1', 'Show Welcome back');
+  await review('answer', 'CHG-1', 'Must contain Welcome back');
   await review('answer', 'CHG-1', 'Members only');
   await invoke('summary', {}, 'CHG-1');
   const revision = read(root).changes[0]!.revision;

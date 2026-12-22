@@ -266,7 +266,13 @@ export type Change = {
   conversation: Message[];
   priorReviews?: { scan: string; summary?: string; revision?: string; conversation: Message[] }[];
   requirements?: string[];
-  criteria?: { id: string; text: string; assertion?: Check['assertion'] }[];
+  criteria?: {
+    id: string;
+    text: string;
+    assertion?: Check['assertion'];
+    disposition?: 'context' | 'boundary' | 'unresolved';
+  }[];
+  outcomes?: { answer: number; statement: string }[];
   evidence?: string;
   summary?: string;
   revision?: string;
@@ -283,6 +289,7 @@ export type Change = {
   classification?: string;
 };
 export type Check = {
+  assertions?: NonNullable<Check['assertion']>[];
   criteria?: string[];
   role: string;
   route: string;
@@ -308,6 +315,7 @@ export type Task = {
   status: string;
   approvals: Partial<Record<Action, string>>;
   plan?: Plan;
+  execution?: string;
   history: Message[];
   results: Result[];
   attempt: number;
@@ -344,6 +352,7 @@ export type Notice = {
   contact?: boolean;
   changeId?: string;
   questionKey?: string;
+  confirmation?: string;
   approvedEpoch?: number;
 };
 export type State = {
@@ -408,8 +417,9 @@ export function cancelObsolete(s: State) {
       (n.changeId || n.contact) &&
       (!current ||
         current.id !== n.changeId ||
-        !outstanding(current) ||
-        n.questionKey !== questionKey(current))
+        (n.confirmation
+          ? n.confirmation !== current.revision
+          : !outstanding(current) || n.questionKey !== questionKey(current)))
     ) {
       n.state = 'cancelled';
     }
@@ -421,7 +431,9 @@ export function notify(s: State, text: string, change?: Change) {
       at: now(),
       text,
       channel,
-      ...(change ? { changeId: change.id, questionKey: questionKey(change) } : {}),
+      ...(change
+        ? { changeId: change.id, questionKey: questionKey(change), confirmation: change.revision }
+        : {}),
       state: channel === 'internal' ? 'delivered' : 'queued',
     });
   }

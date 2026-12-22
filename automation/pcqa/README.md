@@ -59,13 +59,28 @@ For example, each of these first answers can be paired with a separate reply of 
 - Must return HTTP 200
 - order.paid must equal JSON true
 
-Quoted text, HTTP status, JSON path and supported integer constraints are checked against the actual assertion or boundary cases. Review the criteria recorded on each case. A manual or generated plan cannot substitute a different assertion for a recognized outcome. Free-form business rules still need a suitable model or planner, explicit expected outcomes and QA review where ambiguous. A text match alone cannot certify unrelated business behavior.
+PCQA checks quoted and unquoted text, HTTP status, JSON paths and supported integer contracts. The private summary shows each answer alongside its interpreted outcome. The model can supply one or more plain-language outcomes tied to a one-based answer number. Review those interpretations before confirming. For an unresolved answer, use `correct` with `replaces` set to that number. Unknown expectations block new test work. QA can still record a no-test decision or link existing work. No case design starts during clarification.
 
-Each execution records its evidence fingerprint. A changed route or dependency invalidates the previous attempt. Its results remain in history. Previously closed tasks whose evidence is stale cannot satisfy an explicit dependency. Older records without per-case fingerprints require fresh verification. A passing test cannot supply evidence for another deployment simply because its task is closed.
+For a single API operation, combine requirements in one reply with a semicolon between clauses. One example is `Must return HTTP 201; order.paid must equal JSON true`. A case can use one of `contains`, `assertion` or `assertions`. Supply an array for multiple checks on a single response.
+
+```json
+{
+  "assertions": [
+    { "kind": "status", "value": "201" },
+    { "kind": "json", "path": "order.paid", "value": "true" }
+  ]
+}
+```
+
+All predicates must pass. Content checks require a 2xx response by default. A confirmed negative status and its error payload must match the same response. Use an approved operation profile for requests beyond ordinary successful inspection. Keep browser display outcomes separate from API or raw content checks.
+
+Each execution records its evidence fingerprint, including the plan, role settings, operation profiles and adapter identity. If these execution settings change, reopen the change and confirm the new understanding before reusing the work. Reconcile any uncertain writes first. Configure a stable build header on both inspection and operation responses to detect deployments during execution. An unversioned target cannot distinguish identical deployments without an independent deployment signal. A changed route or dependency invalidates the previous attempt. Its results remain in history. Previously closed tasks whose evidence is stale cannot satisfy an explicit dependency. Older records without per-case fingerprints require fresh verification. A passing test cannot supply evidence for another deployment simply because its task is closed.
 
 For an approved read-only operation, a newly passing probe can start a separate retest. The probe itself cannot close the task. A repeated operation that can change state uses the replay permission in addition to the original permissions. It defaults to review at every level, including Level 4. Verify the previous outcome, cleanup and need for fresh data before approving. Use replay set to auto only for explicitly repeatable operations on disposable targets. An uncertain write still requires reconciliation.
 
 ## Inspection coverage
+
+Dependency sources and targets join the discovery inventory even without links. Keep them within the authorized role and path scope. An excluded dependency leaves a coverage gap. Browser exploration recognizes delegated navigation on identifiable elements and reports unsupported controls. Declare journeys for custom widgets, frames, virtual lists and states requiring interaction. An absence check covers the current document only.
 
 Each scan visits every configured route for every role and all previously discovered routes, including newly linked same-origin paths. Without linksUnder, the whole authorized origin is in scope. Use an empty list for only the supplied inventory. Exclude endpoints that can mutate state on read. Do not scan production. Query keys page, tab, view, step, q, sort and filter accept short nonsecret values. Use queryKeys to specify a narrower or different list. Unknown keys, sensitive paths, hash routing and limits produce gaps. Do not put identifiers or secrets in URLs. Configure the full inventory, including unlinked pages and API paths. Use HTTPS except on loopback. The default HTTP mode reads GET responses. For client-rendered apps set browser to true, install Chromium and set PLAYWRIGHT_BROWSERS_PATH to the project's absolute .local/browsers directory before starting Node, or supply PCQA_CHROME pointing to a compatible executable.
 
@@ -166,7 +181,7 @@ The following example targets a disposable quote API. Only enable it in a test e
 
 Include /quote in the role's routes. A confirmed requirement such as “amount accepts integers 2 to 5 inclusive, valid HTTP 200, invalid HTTP 422” generates lower, upper, adjacent invalid and interior values. A profile is always selected by name. The runner does not execute model-provided code or accept model-provided URLs. Use tokenEnv referencing a PCQA_API_ environment variable if needed. Allowed permissions are read, reversible, simulation, test-data, accounts, write and cleanup. Use a configured cleanup profile and authorized cleanup case for disposable data.
 
-For browser mode replace the method and body with steps. Each step supplies action, selector and optional value. Actions include fill, click, select, check, wait and upload of synthetic text. Values can reference approved fields in braces or {run} for a synthetic identifier. Use selector at profile level for a final element and allowWrites for exact path and method pairs on the authorized origin. Test the profile first in isolation. Operation cases may use data and assertion. An assertion has kind and string value. Use status, text, absent, rendered or not-rendered (browser text in the current viewport), visible or enabled (browser journey selectors), or json with a dot path and a JSON-encoded expected value. A negative outcome is recorded separately from an uncertain write. Do not repeat an unresolved submission.
+For browser mode replace the method and body with steps. Each step supplies action, selector and optional value. Actions include fill, click, select, check, wait and upload of synthetic text. Values can reference approved fields in braces or {run} for a synthetic identifier. Use selector at profile level for a final element and allowWrites for exact path and method pairs on the authorized origin. Test the profile first in isolation. Operation cases may use data and assertion. An assertion has kind and string value. Use status, text, absent, rendered (visible in the current viewport), not-rendered (absence throughout the rendered document, including below the fold), visible or enabled (browser journey selectors), or json with a dot path and a JSON-encoded expected value. A negative outcome is recorded separately from an uncertain write. Do not repeat an unresolved submission.
 
 To inspect a named flow before confirmation, configure discovery entries with role, route, operation and permission matching a profile. Use only discovery-safe operations. The collector records change fingerprints without creating cases. Read-only profiles and previously verified text fixes can trigger retesting. A new unexplained change requires confirmation.
 

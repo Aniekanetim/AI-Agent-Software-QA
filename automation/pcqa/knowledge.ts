@@ -4,7 +4,17 @@ import { boardFiles, boardRoot } from '../board/layout.js';
 import { activeSource } from '../task-source/config.js';
 import { readBoard } from '../task-source/provider.js';
 import { assertNonsecret, contained, readInput } from '../shared/store.js';
-import { allowed, hash, keyOf, latest, type Config, type State, type Scan, type Change } from './model.js';
+import {
+  allowed,
+  hash,
+  keyOf,
+  latest,
+  type Plan,
+  type Config,
+  type State,
+  type Scan,
+  type Change,
+} from './model.js';
 
 export function clean(value: string, limit = 800) {
   const text = value
@@ -21,6 +31,7 @@ export function addInput(scan: Scan, source: string, value: string) {
   if (text.length > 64000) scan.gaps.push('source:' + source + ' (provide a narrower selection)');
   scan.inputs!.push(text.slice(0, 64000));
 }
+export const eligibleTicket = (status: string) => !['Canceled', 'Tested-Ok'].includes(status);
 export async function inventory(root: string, c: Config, scan: Scan) {
   const keys = new Set(c.roles.flatMap((r) => r.routes.map((route) => r.id + ':' + route)));
   scan.graph = {};
@@ -55,6 +66,23 @@ export async function inventory(root: string, c: Config, scan: Scan) {
     } catch {
       scan.gaps.push('map:invalid');
     }
+  for (const key of new Set(
+    Object.entries(c.dependencies ?? {}).flatMap(([source, targets]) => [source, ...targets]),
+  )) {
+    if (keys.has(key)) continue;
+    const i = key.indexOf(':'),
+      route = key.slice(i + 1);
+    if (
+      i > 0 &&
+      c.roles.some((r) => r.id === key.slice(0, i)) &&
+      route.startsWith('/') &&
+      !route.startsWith('//') &&
+      allowed(c, route) &&
+      (c.linksUnder ?? ['/']).some((prefix) => route.split('?')[0]!.startsWith(prefix))
+    )
+      keys.add(key);
+    else scan.gaps.push('dependency:' + key);
+  }
   scan.expected = [...keys];
   for (const file of c.context ?? [])
     try {
@@ -73,8 +101,7 @@ export async function inventory(root: string, c: Config, scan: Scan) {
   if (existsSync(contained(root, boardRoot)))
     try {
       for (const f of boardFiles(root))
-        if (!['Canceled', 'Tested-Ok'].includes(f.status))
-          scan.tickets.push({ id: f.id, title: clean(f.text.split('\n')[0]!) });
+        if (eligibleTicket(f.status)) scan.tickets.push({ id: f.id, title: clean(f.text.split('\n')[0]!) });
     } catch {
       scan.gaps.push('board:local');
     }
@@ -177,8 +204,31 @@ export function priority(s: State, x: Change) {
     ),
   );
 }
-export function verificationBasis(s: State, key: string) {
+export function executionKey(c: Config) {
   return hash([
+    c.origin,
+    c.environment,
+    c.roles,
+    c.browser,
+    c.buildHeader,
+    c.dependencies,
+    c.operations,
+    c.profiles,
+    c.adapterHash,
+    c.discovery,
+    c.hide,
+    c.linksUnder,
+    c.exclude,
+    c.queryKeys,
+    c.explore,
+    c.flow,
+  ]);
+}
+export function verificationBasis(s: State, key: string, plan: Plan) {
+  return hash([
+    executionKey(s.config!),
+    plan,
+    s.known[key]?.build,
     s.known[key]?.facts,
     latest(s)?.deployment,
     latest(s)?.map,
@@ -192,7 +242,7 @@ export function currentVerification(s: State, id: string, seen = new Set<string>
   if (!t?.verified || !t.plan || t.status !== 'closed' || x?.status !== 'confirmed' || !s.known[x.key])
     return false;
   const obs = latest(s);
-  const basis = verificationBasis(s, x.key);
+  const basis = verificationBasis(s, x.key, t.plan);
   const results = t.results.filter((r) => r.attempt === t.attempt);
   return (
     t.verified.build === s.known[x.key]!.build &&

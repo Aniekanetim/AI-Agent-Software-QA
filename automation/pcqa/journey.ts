@@ -1,6 +1,7 @@
+import { assertions } from './criteria.js';
 import type { Page, BrowserContext } from 'playwright';
 import { allowed, hash, keyOf, type Check, type Config, type Role } from './model.js';
-import { requireText } from '../shared/store.js';
+import { digest, requireText } from '../shared/store.js';
 
 type Step = {
   selector: string;
@@ -52,10 +53,10 @@ export function validateProfiles(c: Config) {
       throw Error('Discovery scope mismatch.');
   }
 }
-export async function rendered(page: Page, selector = 'body') {
+export async function rendered(page: Page, selector = 'body', full = false) {
   const scope = page.locator(selector);
   if (!(await scope.isVisible())) return '';
-  return scope.evaluate((root) => {
+  return scope.evaluate((root, full) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const parts: string[] = [];
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -74,6 +75,7 @@ export async function rendered(page: Page, selector = 'body') {
         if (!rect.width || !rect.height) return false;
         const x = rect.left + rect.width / 2,
           y = rect.top + rect.height / 2;
+        if (full) return true;
         if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight) return false;
         const hit = document.elementFromPoint(x, y);
         return hit === el || (!!hit && el.contains(hit));
@@ -81,33 +83,42 @@ export async function rendered(page: Page, selector = 'body') {
       if (shown) parts.push(n.textContent);
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim();
-  });
+  }, full);
 }
-export function assertion(k: Check, status: number, body: string, visible = false, displayed?: string) {
-  const a = k.assertion;
-  if (!a) return status < 400 && body.includes(k.contains!);
-  if (a.kind === 'status') return status === Number(a.value);
-  if (a.kind === 'rendered' || a.kind === 'not-rendered') {
-    if (displayed === undefined) throw Error('Incomplete inspection. Browser rendering required.');
-    return (
-      status >= 200 &&
-      status < 300 &&
-      (a.kind === 'rendered' ? displayed.includes(a.value) : !displayed.includes(a.value))
-    );
-  }
-  if (a.kind === 'visible' || a.kind === 'enabled') return status < 400 && visible;
-  if (a.kind === 'json') {
-    let value = JSON.parse(body);
-    for (const part of a.path!.split('.')) {
-      if (!value || !Object.hasOwn(value, part)) return false;
-      value = value[part];
+export function assertion(
+  k: Check,
+  status: number,
+  body: string,
+  visible = false,
+  displayed?: string,
+  allDisplayed?: string,
+) {
+  const tests = assertions(k);
+  if (!tests.length || (!tests.some((a) => a.kind === 'status') && (status < 200 || status >= 300)))
+    return false;
+  return tests.every((a) => {
+    if (a.kind === 'status') return status === Number(a.value);
+    if (a.kind === 'rendered' || a.kind === 'not-rendered') {
+      const evidence = a.kind === 'rendered' ? displayed : allDisplayed;
+      if (evidence === undefined) throw Error('Incomplete inspection. Browser rendering required.');
+      return a.kind === 'rendered' ? evidence.includes(a.value) : !evidence.includes(a.value);
     }
-    return JSON.stringify(value) === a.value;
-  }
-  return (
-    status < 400 &&
-    (a.kind === 'absent' ? !body.includes(a.value) : a.kind === 'text' && body.includes(a.value))
-  );
+    if (a.kind === 'visible' || a.kind === 'enabled') return visible;
+    if (a.kind === 'json') {
+      let value;
+      try {
+        value = JSON.parse(body);
+      } catch {
+        return false;
+      }
+      for (const part of a.path!.split('.')) {
+        if (value == null || !Object.hasOwn(value, part)) return false;
+        value = value[part];
+      }
+      return JSON.stringify(value) === a.value;
+    }
+    return a.kind === 'absent' ? !body.includes(a.value) : a.kind === 'text' && body.includes(a.value);
+  });
 }
 export async function perform(
   c: Config,
@@ -126,6 +137,9 @@ export async function perform(
       if (typeof data[name] !== 'string') throw Error('Missing test data.');
       return data[name]!;
     });
+  const header = (c.buildHeader ?? 'x-build-id').toLowerCase();
+  const builds = new Set<string>();
+  let allDisplayed: string | undefined;
   let status = 0,
     body = '',
     visible = false;
@@ -135,6 +149,12 @@ export async function perform(
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
     try {
+      page.on('response', (res) => {
+        if (new URL(res.url()).origin !== c.origin) return;
+        const build = res.headers()[header];
+        if (build) builds.add(digest(build));
+        if (res.request().isNavigationRequest() && res.frame() === page.mainFrame()) status = res.status();
+      });
       status = (await page.goto(c.origin + p.route))?.status() ?? 0;
       const role = c.roles.find((r) => r.id === p.role)!;
       if (role.marker) await page.locator(role.marker).first().waitFor({ state: 'visible' });
@@ -169,8 +189,11 @@ export async function perform(
       }
       if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
       body = await rendered(page, p.selector);
-      if (k.assertion?.kind === 'enabled' || k.assertion?.kind === 'visible') {
-        const element = page.locator(k.assertion.value);
+      if (assertions(k).some((a) => a.kind === 'not-rendered'))
+        allDisplayed = await rendered(page, 'body', true);
+      const control = assertions(k).find((a) => a.kind === 'enabled' || a.kind === 'visible');
+      if (control) {
+        const element = page.locator(control.value);
         visible =
           (await element.isVisible()) &&
           (await element.evaluate((el) => {
@@ -182,7 +205,7 @@ export async function perform(
               el.contains(hit)
             );
           })) &&
-          (k.assertion.kind !== 'enabled' || (await element.isEnabled()));
+          (control.kind !== 'enabled' || (await element.isEnabled()));
       }
     } finally {
       await page.close();
@@ -212,12 +235,15 @@ export async function perform(
               ),
             ),
     });
+    const build = response.headers.get(header);
+    if (build) builds.add(digest(build));
     status = response.status;
     body = await response.text();
   }
   if (!status) throw Error('Unknown journey result.');
   return {
-    passed: assertion(k, status, body, visible, p.steps ? body : undefined),
+    passed: assertion(k, status, body, visible, p.steps ? body : undefined, allDisplayed),
+    builds: [...builds],
     status,
     fingerprint: hash([status, body]),
     reference: 'HTTP ' + status + ' SHA-256 ' + hash(body),
@@ -232,8 +258,19 @@ export async function expand(
   guard: () => void,
   mapped: string[] = [],
 ) {
+  const delegated = await page.evaluate(() => {
+    const handlers = (window as Window & { __pcqaInteractive?: WeakSet<EventTarget> }).__pcqaInteractive;
+    return (
+      (!!document.scripts.length && (handlers?.has(document) || handlers?.has(window))) ||
+      !!document.onclick ||
+      !!window.onclick
+    );
+  });
   const selector =
-    '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a),[tabindex]:not(a,input,textarea,select,[tabindex="-1"]),[role=menuitem],[role=switch],[role=link]:not(a)';
+    '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a),[tabindex]:not(a,input,textarea,select,[tabindex="-1"]),[role=menuitem],[role=switch],[role=link]:not(a)' +
+    (delegated
+      ? ',div[id]:not(:has(*)),span[id]:not(:has(*)),[data-action]:not(a),[style*="cursor"]:not(a)'
+      : '');
   const navigable = (item: ReturnType<Page['locator']>) =>
     item.evaluate((n) => {
       if (n.closest('form') || n.hasAttribute('form') || n.matches('[type=submit],[type=reset]'))
@@ -324,6 +361,7 @@ export async function expand(
         ...(await page.locator('a[href]').evaluateAll((ns) => ns.map((n) => (n as HTMLAnchorElement).href))),
       );
       const items = page.locator(selector);
+      if (delegated && !(await items.count()) && !path.length) incomplete = true;
       for (let j = 0; j < (await items.count()); j++) {
         const item = items.nth(j);
         if (!(await item.isVisible()) || !(await item.isEnabled())) continue;

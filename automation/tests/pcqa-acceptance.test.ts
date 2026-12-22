@@ -14,7 +14,16 @@ const target = { role: 'guest', route: '/' };
 const check = (contains: string): Check => ({ ...target, expected: contains, contains });
 async function app(t: TestContext, options: Partial<Config> = {}, initial = '<p>Original</p>') {
   const root = mkdtempSync(resolve(tmpdir(), 'pcqa-acceptance-'));
-  const fixture = { page: initial, other: '<p>Unchanged</p>', version: 'one', posts: 0, reviews: 0 };
+  const fixture = {
+    page: initial,
+    other: '<p>Unchanged</p>',
+    version: 'one',
+    posts: 0,
+    reviews: 0,
+    postStatus: 200,
+    postBody: '',
+    postBuild: '',
+  };
   const server = createServer(async (req, res) => {
     res.setHeader('x-build-id', fixture.version);
     if (req.url === '/model') {
@@ -30,7 +39,12 @@ async function app(t: TestContext, options: Partial<Config> = {}, initial = '<p>
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
     }
-    if (req.method === 'POST') fixture.posts++;
+    if (req.method === 'POST') {
+      fixture.posts++;
+      res.statusCode = fixture.postStatus;
+      if (fixture.postBuild) res.setHeader('x-build-id', fixture.postBuild);
+      if (fixture.postBody) return res.end(fixture.postBody);
+    }
     res.setHeader('content-type', 'text/html');
     return res.end(req.url === '/' ? fixture.page : fixture.other);
   });
@@ -108,7 +122,7 @@ test('Q: manual plans cannot turn a wrong label into the test oracle', async (t)
 test('S: split attempts must recheck a changed label before closing a heading', async (t) => {
   const f = await app(t, { checksPerRun: 1 }, '<h1>Old</h1><p>Approved</p>');
   await f.change('<h1>New</h1><p>Approved</p>');
-  await f.confirm('Heading New and label Approved');
+  await f.confirm('Must contain New and must contain Approved');
   await f.plan(check('Approved'), check('New'));
   await f.scan();
   await f.change('<h1>New</h1><p>Rejected</p>');
@@ -168,7 +182,7 @@ test('U: a successful data creation is never silently repeated on a presentation
     profiles: { create: { ...target, permission: 'test-data', method: 'POST', body: { item: 'sample' } } },
   });
   await f.change('<p>Wrong</p>');
-  await f.confirm('Create an item and check the label');
+  await f.confirm('Must return HTTP 200 and must contain Approved');
   await f.plan(
     { ...target, operation: 'create', expected: 'Created', assertion: { kind: 'status', value: '200' } },
     check('Approved'),
@@ -265,4 +279,155 @@ test('Q: structured JSON business outcomes reject unrelated status-only checks',
     /criterion/,
   );
   assert.equal((await f.task()).plan, undefined);
+});
+
+test('Y: an unknown second outcome cannot disappear during confirmation', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.reply('answer', 'Must contain Approved');
+  await f.reply('answer', 'A receipt is emailed within one minute');
+  const x = (await f.report()).changes[0]!;
+  assert.match(x.summary!, /unresolved/);
+  await assert.rejects(f.reply('confirm', 'Ready', { revision: x.revision }), /answer 2/);
+  assert.equal((await f.report()).board.length, 0);
+  await f.reply('correct', 'Must contain Receipt', { replaces: 2 });
+  await f.reply('confirm', 'Ready', { revision: (await f.report()).changes[0]!.revision });
+  await assert.rejects(f.plan(check('Approved')), /criterion/);
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+});
+test('Y: passive denial conflicts with active permission', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.reply('answer', 'Guests can see the balance');
+  await f.reply('answer', 'The balance must be hidden from guests');
+  const x = (await f.report()).changes[0]!;
+  assert.match(x.conversation.at(-1)!.text, /conflict/i);
+  assert.equal(x.revision, undefined);
+});
+const operationConfig: Partial<Config> = {
+  operations: ['create'],
+  profiles: { create: { ...target, permission: 'test-data', method: 'POST', body: { item: 'sample' } } },
+};
+const paid: NonNullable<Check['assertion']> = { kind: 'json', path: 'order.paid', value: 'true' };
+const create = { ...target, operation: 'create', expected: 'Payment recorded' };
+for (const code of [500, 422, 201]) {
+  test('Z: one response must satisfy payment and HTTP contract ' + code, async (t) => {
+    const f = await app(t, operationConfig);
+    await f.change();
+    f.fixture.postBody = '{"order":{"paid":true}}';
+    f.fixture.postStatus = code;
+    const explicit = code !== 500;
+    await f.confirm('order.paid must equal JSON true' + (explicit ? '; Must return HTTP ' + code : ''));
+    const status = { kind: 'status' as const, value: String(code) };
+    if (!explicit) await assert.rejects(f.plan({ ...create, assertions: [paid, status] }), /criterion/);
+    if (explicit)
+      await assert.rejects(
+        f.plan({ ...create, assertion: status }, { ...create, assertion: paid }),
+        /criterion/,
+      );
+    await f.plan({ ...create, assertions: explicit ? [status, paid] : [paid] });
+    await f.scan();
+    assert.equal((await f.task()).status, explicit ? 'closed' : 'defect');
+    assert.equal(f.fixture.posts, 1);
+  });
+}
+test('AA: mismatched operation build holds a write for reconciliation', async (t) => {
+  const f = await app(t, operationConfig);
+  await f.change();
+  await f.confirm('Must return HTTP 200');
+  await f.plan({ ...create, assertion: { kind: 'status', value: '200' } });
+  f.fixture.postBuild = 'other';
+  await f.scan();
+  await f.scan();
+  assert.ok((await f.task()).pending);
+  assert.ok((await f.task()).history.some((item) => item.kind === 'operation-build-mismatch'));
+  assert.equal((await f.task()).results.length, 0);
+  assert.equal(f.fixture.posts, 1);
+});
+test('AA: changing a profile between cases invalidates the design', async (t) => {
+  const f = await app(t, { ...operationConfig, checksPerRun: 1 });
+  await f.change();
+  await f.confirm();
+  await f.plan(check('Approved'), { ...create, assertion: { kind: 'status', value: '200' } });
+  await f.scan();
+  assert.equal((await f.task()).results.length, 1);
+  await f.invoke('configure', {
+    ...f.config,
+    profiles: { create: { ...f.config.profiles!.create!, body: { item: 'replacement' } } },
+  });
+  await f.scan();
+  assert.equal(f.fixture.posts, 0);
+  assert.equal((await f.task()).status, 'blocked');
+  assert.equal((await f.task()).verified, undefined);
+});
+test('AB: include unlinked dependencies in inventory and report excluded ones', async (t) => {
+  const f = await app(t, { dependencies: { 'guest:/': ['guest:/other'] } });
+  assert.ok((await f.report()).known['guest:/other']);
+  f.fixture.other = '<p>Changed</p>';
+  await f.scan();
+  assert.ok((await f.report()).changes.some((x) => x.key === 'guest:/other'));
+  await f.invoke('configure', { ...f.config, exclude: ['/other'] });
+  await f.scan();
+  const scan = (await f.report()).runs.at(-1)!;
+  assert.ok(scan.gaps.includes('dependency:guest:/other'));
+  assert.ok(!scan.observations.some((o) => o.route === '/other'));
+});
+test('AC: canceled references cannot take ownership of a fresh task', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.confirm();
+  const x = (await f.report()).changes[0]!;
+  for (const status of statuses) mkdirSync(resolve(f.root, boardRoot, status), { recursive: true });
+  writeFileSync(resolve(f.root, boardRoot, 'Canceled', 'issue.md'), '# QA-12: ' + x.id + '@' + x.scan);
+  await f.scan();
+  assert.equal((await f.task()).status, 'closed');
+  assert.equal((await f.task()).linked, undefined);
+});
+test('AC: confirmation retires its queued summary before external delivery', async (t) => {
+  const f = await app(t, { channels: ['team'], destinations: { team: { kind: 'assistant' } } });
+  await f.change();
+  await f.confirm();
+  await f.scan();
+  const n = (await f.report()).notices.find(
+    (n) => n.channel === 'team' && n.text.includes('understanding ready'),
+  );
+  assert.equal(n?.state, 'cancelled');
+  assert.equal(n?.receipt, undefined);
+});
+if (process.env.PCQA_TEST_BROWSER === '1') {
+  test('AB: delegated Details control reveals changed content', async (t) => {
+    const page = (label: string) =>
+      '<div id="details">Details</div><script>document.addEventListener("click",e=>{if(e.target.id==="details")document.body.innerText="' +
+      label +
+      '"})</script>';
+    const f = await app(t, { browser: true }, page('Old'));
+    await f.change(page('New'));
+    assert.ok((await f.report()).changes.some((x) => x.facet === 'interactive:0'));
+  });
+  test('Z: below-fold text disproves a prohibition', async (t) => {
+    const f = await app(t, { browser: true });
+    await f.change('<p style="margin-top:2500px">Approved</p>');
+    await f.confirm('Guests must never see "Approved"');
+    await f.scan();
+    assert.equal((await f.task()).status, 'defect');
+  });
+}
+
+test('AD: operation changes expire verified evidence without erasing history', async (t) => {
+  const f = await app(t, operationConfig);
+  await f.change();
+  await f.confirm('Must return HTTP 200');
+  await f.plan({ ...create, assertion: { kind: 'status', value: '200' } });
+  await f.scan();
+  assert.equal((await f.task()).status, 'closed');
+  const history = async () =>
+    (await f.invoke('history')) as { inventory: { verification: { current: boolean }[] }[] };
+  assert.equal((await history()).inventory[0]!.verification[0]!.current, true);
+  await f.invoke('configure', {
+    ...f.config,
+    profiles: { create: { ...f.config.profiles!.create!, body: { item: 'other' } } },
+  });
+  assert.equal((await history()).inventory[0]!.verification[0]!.current, false);
+  assert.equal((await f.task()).results.length, 1);
 });

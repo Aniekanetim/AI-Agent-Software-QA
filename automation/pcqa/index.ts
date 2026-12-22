@@ -1,3 +1,4 @@
+import { clarification } from './criteria.js';
 import { remotePlan, provision } from './remote.js';
 import { setup, service, authenticate, signedPayload } from './runtime.js';
 import { history } from './knowledge.js';
@@ -81,7 +82,9 @@ export function status(s: State) {
       blocked: t.blocked,
       pending: t.pending,
     })),
-    currentQuestion: outstanding(s.changes.find((x) => x.status === 'open'))?.text,
+    currentQuestion:
+      outstanding(s.changes.find((x) => x.status === 'open'))?.text ??
+      clarification(s.changes.find((x) => x.status === 'open' && x.revision)),
     unread: s.notices.filter((n) => !n.acknowledged && n.state !== 'cancelled').length,
   };
 }
@@ -115,7 +118,8 @@ async function reviewIntent(root: string, guard: () => void) {
       return;
     }
     const summary = clarify(s, x.id);
-    if (summary) notify(s, x.id + ' understanding ready. Read the private summary. ' + summary.question);
+    if (summary)
+      notify(s, x.id + ' understanding ready. Read the private summary. ' + summary.question, current);
   });
 }
 async function deliver(root: string, guard: () => void) {
@@ -225,7 +229,7 @@ export async function run(root: string, trigger = 'manual', eventId?: string, un
       if (minutes)
         for (const x of s.changes.filter((x) => x.status === 'open')) {
           if (Date.now() - Date.parse(x.lastReminder ?? x.conversation.at(-1)!.at) >= minutes * 60000) {
-            notify(s, 'Clarification pending for ' + x.id);
+            notify(s, 'Clarification pending for ' + x.id, x);
             x.lastReminder = now();
           }
         }
@@ -447,7 +451,7 @@ export async function command(
         return {
           understanding: x.summary,
           revision: x.revision,
-          question: x.revision ? 'Confirm this understanding?' : outstanding(x)?.text,
+          question: x.revision ? (clarification(x) ?? 'Confirm this understanding?') : outstanding(x)?.text,
         };
       }
       return edit(root, (s) => clarify(s, id));

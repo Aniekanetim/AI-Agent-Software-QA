@@ -90,7 +90,7 @@ export async function understand(s: State, x: Change) {
   const scan = latest(s)!;
   const result = await reason(
     s.config!,
-    'Explain the change. Do not analyze impact, design scenarios, draft tests or plan regression. Reconcile available sources and corrections. Assess objective, actors, acceptance criteria, limits, exceptions, permissions, dependencies, side effects, conflicts and error flows where relevant. Return only {summary:string, missing:string[]} with each missing item phrased as one concise question. Ask nothing already answered.' +
+    'Explain the change. Do not analyze impact, design scenarios, draft tests or plan regression. Reconcile available sources and corrections. Assess objective, actors, acceptance criteria, limits, exceptions, permissions, dependencies, side effects, conflicts and error flows where relevant. Return only {summary:string, missing:string[], outcomes:[{answer:number,statement:string}]}. Use one-based answer numbers. Translate intent into atomic statements such as Must contain "Approved", Must display "Title", Must return HTTP 201 or order.paid must equal JSON true. Preserve every constraint. Ask about ambiguous outcomes in missing with each missing item phrased as one concise question. Ask nothing already answered.' +
       (s.config!.model?.matchTickets === true
         ? ' Also return ticketIds, an array of candidate IDs from supplied tickets describing the same work, even if phrased differently. Do not decide whether to link them.'
         : ''),
@@ -111,7 +111,21 @@ export async function understand(s: State, x: Change) {
     result.missing.some((q: unknown) => typeof q !== 'string' || !/^[^?]+\?$/.test(q))
   )
     throw Error('Invalid clarification response.');
+  const outcomes = result.outcomes ?? [];
+  if (
+    !Array.isArray(outcomes) ||
+    outcomes.some(
+      (o) =>
+        !Number.isInteger(o?.answer) ||
+        o.answer < 1 ||
+        o.answer > effective(x).length ||
+        typeof o.statement !== 'string' ||
+        !o.statement.trim(),
+    )
+  )
+    throw Error('Invalid outcome mapping.');
   return {
+    outcomes,
     modelTickets:
       s.config!.model?.matchTickets === true && Array.isArray(result.ticketIds)
         ? (scan.tickets ?? []).filter((t) => result.ticketIds.includes(t.id)).map((t) => t.id)
@@ -138,7 +152,7 @@ export async function propose(s: State, x: Change): Promise<Plan> {
     keys = [x.key, ...related(s, x.key)];
   const result = await reason(
     c,
-    'Analyze direct and indirect impact. Use risk-based regression, boundary values, equivalence partitions, negative, permission, decision table and state transitions wherever applicable. Return {impact:string,strategy:string,cases:[{role,route,expected,technique,regression,operation?,data?,assertion:{kind:"status"|"json"|"text"|"absent"|"visible"|"enabled"|"rendered",value:string,path?:string}}]}. Use rendered for displayed text, visible and enabled for browser selectors, text only for content. Use observed target keys. Only listed operations and synthetic test fields. JSON expected values are JSON-encoded strings. All dependent routes must have regression checks. Never weaken expectations to match current defects. If an oracle is missing return {blocked:string}.',
+    'Analyze direct and indirect impact. Use risk-based regression, boundary values, equivalence partitions, negative, permission, decision table and state transitions wherever applicable. Return {impact:string,strategy:string,cases:[{role,route,expected,technique,regression,operation?,data?,assertion:{kind:"status"|"json"|"text"|"absent"|"visible"|"enabled"|"rendered",value:string,path?:string}}]}. Use assertions instead of assertion for multiple checks on one response, including status and JSON. Use not-rendered for prohibited text and rendered for displayed text, visible and enabled for browser selectors, text only for content. Use observed target keys. Only listed operations and synthetic test fields. JSON expected values are JSON-encoded strings. All dependent routes must have regression checks. Never weaken expectations to match current defects. If an oracle is missing return {blocked:string}.',
     {
       keys,
       intent: x.requirements,

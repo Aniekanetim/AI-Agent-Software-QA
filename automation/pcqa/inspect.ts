@@ -1,4 +1,5 @@
-import { inventory, clean } from './knowledge.js';
+import { assertions } from './criteria.js';
+import { executionKey, inventory, clean } from './knowledge.js';
 import { assertion, expand, rendered, perform, type Profile } from './journey.js';
 import { gather } from './integrations.js';
 import { readFileSync } from 'node:fs';
@@ -106,7 +107,10 @@ export async function session(
         Object.defineProperty(window, '__pcqaInteractive', { value: observed });
         const original = EventTarget.prototype.addEventListener;
         EventTarget.prototype.addEventListener = function (type, listener, options) {
-          if (this instanceof Element && /^(click|dblclick|keydown|keyup|pointerup|touchend)$/.test(type))
+          if (
+            (this instanceof Element || this === document || this === window) &&
+            /^(click|dblclick|keydown|keyup|pointerup|touchend)$/.test(type)
+          )
             observed.add(this);
           return original.call(this, type, listener, options);
         };
@@ -152,7 +156,7 @@ export async function observe(
     started = Date.now();
   const descriptions: Record<string, string> = {},
     gaps: string[] = [];
-  let displayed: string | undefined;
+  let displayed: string | undefined, allDisplayed: string | undefined;
   let exploration: Awaited<ReturnType<typeof expand>> | undefined;
   let status: number,
     body: string,
@@ -169,7 +173,7 @@ export async function observe(
       const response = await page.goto(url, { waitUntil: 'load' });
       if (!response || page.url() !== url) throw Error('Unexpected navigation.');
       status = response.status();
-      build = response.headers()[c.buildHeader ?? 'x-build-id'] ?? '';
+      build = response.headers()[(c.buildHeader ?? 'x-build-id').toLowerCase()] ?? '';
       type = response.headers()['content-type'] ?? '';
       if (role.marker && status !== 404)
         await page.locator(role.marker).first().waitFor({ state: 'visible' });
@@ -178,7 +182,10 @@ export async function observe(
       body = type.includes('json') ? await response.text() : await page.content();
       if (!type.includes('json'))
         visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true }));
-      if (type.includes('html') && status < 400) displayed = await rendered(page);
+      if (type.includes('html') && status < 400) {
+        displayed = await rendered(page);
+        allDisplayed = await rendered(page, 'body', true);
+      }
       if (c.explore !== false && type.includes('html') && status < 400) {
         const mapped = (c.discovery ?? [])
           .filter((d) => d.role === role.id && d.route === route)
@@ -275,6 +282,7 @@ export async function observe(
     observation,
     gaps: [...new Set(gaps)],
     displayed,
+    allDisplayed,
     body: type.includes('html') ? text.join(' ').replace(/\s+/g, ' ') : body,
   };
 }
@@ -337,10 +345,18 @@ export async function collect(root: string, state: State, trigger: string, guard
           break;
         }
         try {
-          const { observation: o, body, gaps, displayed } = await observe(c, role, route, context, guard);
+          const {
+            observation: o,
+            body,
+            gaps,
+            displayed,
+            allDisplayed,
+          } = await observe(c, role, route, context, guard);
           for (const gap of gaps) scan.gaps.push(keyOf(o) + '#' + gap);
           // Only a previously confirmed, failed assertion can identify a fix candidate.
-          for (const task of state.board.filter((t) => t.status === 'defect')) {
+          for (const task of state.board.filter(
+            (t) => t.status === 'defect' && t.execution === executionKey(c),
+          )) {
             for (const [i, k] of (task.plan?.cases ?? []).entries()) {
               if (
                 keyOf(k) !== keyOf(o) ||
@@ -359,15 +375,18 @@ export async function collect(root: string, state: State, trigger: string, guard
                 )
                   continue;
                 guard();
-                passed = (await journey(root, c, p, k, scan.id + ':probe:' + task.id + ':' + i, guard))
-                  .passed;
-              } else if (k.contains || k.assertion) {
+                const probe = await journey(root, c, p, k, scan.id + ':probe:' + task.id + ':' + i, guard);
+                passed =
+                  probe.passed &&
+                  probe.builds.every((b) => b === o.build) &&
+                  (!o.build || probe.builds.length > 0);
+              } else if (assertions(k).length) {
                 if (
-                  (k.assertion?.kind === 'rendered' || k.assertion?.kind === 'not-rendered') &&
+                  assertions(k).some((a) => a.kind === 'rendered' || a.kind === 'not-rendered') &&
                   displayed === undefined
                 )
                   continue;
-                passed = assertion(k, Number(o.facts.status), body, false, displayed);
+                passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed);
               }
               if (passed) (scan.matches ??= []).push(task.id + ':' + i);
             }

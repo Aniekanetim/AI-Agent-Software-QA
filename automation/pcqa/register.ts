@@ -1,4 +1,4 @@
-import { criteria, conflict } from './criteria.js';
+import { clarification, criteria, conflict } from './criteria.js';
 import { authenticate } from './runtime.js';
 import { matches, priority as score, related } from './knowledge.js';
 import { effective, gaps, version } from './reasoning.js';
@@ -227,7 +227,9 @@ export function record(s: State, scan: Scan) {
           changes.includes(x.facet) &&
           task.plan?.cases.some(
             (k, i) =>
-              keyOf(k) === key && (k.contains || k.assertion) && scan.matches?.includes(task.id + ':' + i),
+              keyOf(k) === key &&
+              (k.contains || k.assertion || k.assertions?.length) &&
+              scan.matches?.includes(task.id + ':' + i),
           )
         ) {
           task.status = 'retest';
@@ -532,6 +534,7 @@ export function respond(s: State, kind: string, r: Reply) {
     !latest(s)?.observations.some((o) => keyOf(o) === x.key)
   )
     throw Error('Explicit QA confirmation of the current understanding is required.');
+  if (kind === 'confirm' && !r.ticket && clarification(x)) throw Error(clarification(x));
   const currentMatches = matches([x.key, x.detail, ...x.requirements].join(' '), latest(s)!);
   if (kind === 'confirm' && currentMatches.some((id) => !x.suggested?.includes(id)))
     throw Error('New matching ticket. Refresh the summary before confirming.');
@@ -585,7 +588,7 @@ export function clarify(s: State, id: string, question?: string) {
   if (latest(s)!.gaps.some((g) => /^(source|context|map|board):/.test(g)))
     throw Error('Restore missing evidence before confirmation.');
   x.requirements = effective(x);
-  x.criteria = criteria(x.id, x.requirements);
+  x.criteria = criteria(x.id, x.requirements, s.config!.model ? x.outcomes : undefined, s.known[x.key]!.role);
   x.evidence = evidenceKey(latest(s)!);
   x.suggested = [
     ...new Set([
@@ -596,7 +599,14 @@ export function clarify(s: State, id: string, question?: string) {
   x.summary = [
     'Observed ' + x.classification + ': ' + (x.detail || x.facet),
     'Intent: ' + (x.analysis ?? x.requirements[0]),
-    ...x.criteria.map((rule) => rule.id + ' - ' + rule.text),
+    ...x.criteria.map(
+      (rule) =>
+        rule.id +
+        ' - ' +
+        rule.text +
+        ' → ' +
+        (rule.assertion ? JSON.stringify(rule.assertion) : rule.disposition),
+    ),
     'Possible ticket matches: ' + (x.suggested?.join(', ') || 'none'),
     x.key + ' ' + x.facet + ' scan ' + x.scan + ' build ' + s.known[x.key]!.build,
     ...x.sources,
@@ -606,6 +616,7 @@ export function clarify(s: State, id: string, question?: string) {
     understanding: x.summary,
     possibleTickets: x.suggested,
     revision: x.revision,
-    question: 'Is this accurate and complete enough to begin impact analysis and test design?',
+    question:
+      clarification(x) ?? 'Is this accurate and complete enough to begin impact analysis and test design?',
   };
 }

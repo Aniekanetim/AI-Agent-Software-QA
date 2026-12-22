@@ -1,4 +1,4 @@
-import { trace } from './criteria.js';
+import { assertions, trace } from './criteria.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { boardFiles, boardRoot } from '../board/layout.js';
@@ -7,6 +7,8 @@ import { requireText } from '../shared/store.js';
 import {
   inventory,
   currentVerification,
+  eligibleTicket,
+  executionKey,
   verificationBasis,
   related,
   priority,
@@ -73,6 +75,7 @@ function ready(s: State, id: string) {
     x.decision?.kind !== 'confirm' ||
     !x.revision ||
     !s.baseline ||
+    (t.plan && t.execution !== executionKey(c)) ||
     t.basis !== snapshot(s, x)
   )
     throw Error('Current change confirmation required.');
@@ -120,8 +123,17 @@ export function design(s: State, id: string, plan: Plan) {
       throw Error('Invalid case target.');
     if (!s.known[keyOf(k)] || !(keyOf(k) === x.key || related(s, x.key).includes(keyOf(k))))
       throw Error('Outside confirmed scope.');
-    if (k.assertion) {
-      const a = k.assertion;
+    const tests = assertions(k);
+    if (
+      !Array.isArray(tests) ||
+      !tests.length ||
+      [k.assertions, k.assertion, k.contains].filter((v) => v !== undefined).length !== 1 ||
+      tests.filter((a) => ['visible', 'enabled'].includes(a.kind)).length > 1 ||
+      tests.filter((a) => a.kind === 'status').length > 1
+    )
+      throw Error('Supply one unambiguous assertion list.');
+    for (const a of tests) {
+      if (a.kind === 'status' && !/^[1-5]\d{2}$/.test(a.value)) throw Error('Invalid HTTP status.');
       if (
         !['text', 'status', 'visible', 'enabled', 'rendered', 'not-rendered', 'json', 'absent'].includes(
           a.kind,
@@ -138,11 +150,11 @@ export function design(s: State, id: string, plan: Plan) {
     }
     if (
       /\b(must|should) (show|display)\b/i.test(k.expected) &&
-      !['rendered', 'visible', 'enabled'].includes(k.assertion?.kind ?? '')
+      !tests.some((a) => ['rendered', 'visible', 'enabled'].includes(a.kind))
     )
       throw Error('Agent design required. Use browser evidence for display.');
     if (
-      (k.assertion?.kind === 'rendered' || k.assertion?.kind === 'not-rendered') &&
+      tests.some((a) => a.kind === 'rendered' || a.kind === 'not-rendered') &&
       (!c.browser || (k.operation && !c.profiles?.[k.operation]?.steps))
     )
       throw Error('Incomplete inspection. Browser rendering required.');
@@ -151,8 +163,7 @@ export function design(s: State, id: string, plan: Plan) {
       if (!c.operations?.includes(k.operation)) throw Error('Operation not authorized.');
       if (k.operation === 'submit' || k.operation === 'update') throw Error('Reserved operation.');
       const p = c.profiles?.[k.operation];
-      if (p && (keyOf(k) !== keyOf(p) || (!k.assertion && !k.contains)))
-        throw Error('Bind an assertion to the approved target.');
+      if (p && keyOf(k) !== keyOf(p)) throw Error('Bind an assertion to the approved target.');
       if (
         p &&
         Object.keys(k.data ?? {}).some(
@@ -160,12 +171,13 @@ export function design(s: State, id: string, plan: Plan) {
         )
       )
         throw Error('Unexpected input data.');
-    } else if (!k.assertion) requireText(k.contains, 'Expected text');
+    }
     if (keyOf(k) !== x.key && k.regression !== true) throw Error('Mark regression cases.');
   }
   if (related(s, x.key).some((key) => !plan.cases.some((k) => keyOf(k) === key && k.regression)))
     throw Error('Cover each affected dependency.');
   t.plan = plan;
+  t.execution = executionKey(c);
   t.status = 'ready';
   delete t.blocked;
   t.history.push(message('design', hash(plan)));
@@ -187,7 +199,7 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
     if (k.operation === 'submit' || !c.operations?.includes(k.operation)) throw Error('Operation disabled.');
     const p = c.profiles?.[k.operation];
     if (p) {
-      {
+      const verify = async (after: boolean) => {
         const role = c.roles.find((r) => r.id === k.role)!;
         const ctx = await session(root, c, role);
         try {
@@ -196,13 +208,33 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
           const same = Object.entries(previous.facts).every(
             ([name, value]) => name.startsWith('workflow:') || fresh.observation.facts[name] === value,
           );
-          if (fresh.gaps.length || !same || fresh.observation.build !== previous.build)
+          if (
+            fresh.gaps.length ||
+            ((!after || p.permission === 'read') && !same) ||
+            fresh.observation.build !== previous.build
+          )
             throw Error('Application changed. Inspect again.');
         } finally {
           await ctx?.browser()?.close();
         }
-      }
+      };
+      await verify(false);
       const r = await journey(root, c, p, k, key, guard);
+      const build = s.known[keyOf(k)]!.build;
+      if (r.builds.some((b) => b !== build) || (build && !r.builds.length)) {
+        edit(root, (state) => {
+          const task = state.board.find((t) => t.pending === key);
+          task?.history.push(
+            message(
+              'operation-build-mismatch',
+              JSON.stringify({ expected: build, observed: r.builds, reference: r.reference }),
+            ),
+          );
+        });
+        throw Error('Application changed. Operation build mismatch.');
+      }
+      guard();
+      await verify(true);
       return { passed: r.passed, actual: r.reference };
     }
     const r = await adapter(c, 'execute', { key, check: k });
@@ -213,16 +245,17 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
   const role = c.roles.find((r) => r.id === k.role)!;
   const context = await session(root, c, role);
   try {
-    const { body, displayed, observation: o } = await observe(c, role, k.route, context, guard);
+    const { body, displayed, allDisplayed, observation: o } = await observe(c, role, k.route, context, guard);
     const prior = s.known[keyOf(k)]!;
     const core = (facts: Record<string, string>) =>
       Object.entries(facts).filter(([key]) => !key.startsWith('workflow:'));
     if (o.build !== prior.build || hash(core(o.facts)) !== hash(core(prior.facts)))
       throw Error('Application changed. Inspect again.');
-    const passed = assertion(k, Number(o.facts.status), body, false, displayed);
+    const passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed);
     return {
       passed,
-      actual: (passed ? 'Matched' : 'Not matched') + ' response SHA-256 ' + hash([body, displayed]),
+      actual:
+        (passed ? 'Matched' : 'Not matched') + ' response SHA-256 ' + hash([body, displayed, allDisplayed]),
     };
   } finally {
     await context?.browser()?.close();
@@ -232,7 +265,12 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
 function availableTickets(root: string, x: Change) {
   return existsSync(resolve(root, boardRoot))
     ? boardFiles(root)
-        .filter((file) => file.text.includes(x.id + '@' + x.scan))
+        .filter(
+          (file) =>
+            eligibleTicket(file.status) &&
+            ['Ready for QA', 'Retest'].includes(file.status) &&
+            file.text.includes(x.id + '@' + x.scan),
+        )
         .map((f) => f.id)
     : [];
 }
@@ -240,31 +278,24 @@ function availableTickets(root: string, x: Change) {
 // Derive simple text checks only from an explicit, confirmed requirement.
 // More complex intent belongs to the trusted planning host, never to an inferred baseline.
 function textPlan(s: State, x: Change): Plan | undefined {
-  const answers = x.requirements ?? [];
-  const rules = x.criteria?.filter((rule) => rule.assertion) ?? [];
-  if (
-    !rules.length ||
-    answers.length !== 2 ||
-    !/^(none|no exceptions|all (users|members|roles))[.!]?$/i.test(answers[1]?.trim() ?? '')
-  )
-    return;
-  if (
-    !/^(?:(?:the (?:page|screen) )?(?:should|must) (?:(?:never|not) )?(?:(?:display|show|contain|include) "[^"\n]+"|return HTTP \d{3})[.]?|[\w.]+ must equal JSON .+)$/i.test(
-      answers[0]!.trim(),
-    )
-  )
-    return;
+  const rules = x.criteria?.filter((r) => r.assertion) ?? [];
+  if (!rules.length || x.criteria?.some((r) => !r.assertion && r.disposition !== 'context')) return;
   const { role, route } = s.known[x.key]!;
-  const cases: Check[] = rules.map((rule) => ({
-    role,
-    route,
-    expected: rule.text,
-    assertion: rule.assertion,
-    criteria: [rule.id],
-  }));
+  const cases: Check[] = [
+    {
+      role,
+      route,
+      expected: [...new Set(rules.map((r) => r.text))].join('; '),
+      criteria: rules.map((r) => r.id),
+      ...(rules.length === 1
+        ? { assertion: rules[0]!.assertion }
+        : { assertions: rules.map((r) => r.assertion!) }),
+    },
+  ];
   for (const key of related(s, x.key)) {
     for (const t of s.board.filter(
-      (t) => t.status === 'closed' && s.changes.some((z) => z.id === t.change && z.status === 'confirmed'),
+      (t) =>
+        currentVerification(s, t.id) && s.changes.some((z) => z.id === t.change && z.status === 'confirmed'),
     )) {
       for (const k of t.plan?.cases ?? [])
         if (keyOf(k) === key && !k.operation && !k.regression)
@@ -345,7 +376,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
     return true;
   }
   const results = t.results.filter((r) => r.attempt === t.attempt);
-  const evidenceBasis = verificationBasis(s, x.key);
+  const evidenceBasis = verificationBasis(s, x.key, t.plan);
   if (results.some((r, i) => r.index !== i || r.basis !== evidenceBasis))
     throw Error('Application changed. Restart this attempt.');
   const index = results.length,
@@ -445,7 +476,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
       if (
         !target.plan ||
         target.plan.cases.length !== results.length ||
-        verificationBasis(s, x.key) !== evidenceBasis ||
+        verificationBasis(s, x.key, target.plan) !== evidenceBasis ||
         target.depends.some((id) => !currentVerification(s, id))
       )
         throw Error('Application changed. Recheck evidence.');
@@ -453,7 +484,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
         target.verified = {
           build: s.known[x.key]!.build,
           at: now(),
-          basis: verificationBasis(s, x.key),
+          basis: verificationBasis(s, x.key, target.plan),
           scan: scan.id,
         };
       target.status = failed ? 'defect' : 'closed';

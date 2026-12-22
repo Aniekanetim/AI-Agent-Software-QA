@@ -46,12 +46,21 @@ async function site(t: TestContext) {
                 role: 'guest',
                 route: '/',
                 expected: 'Heading',
-                assertion: { kind: 'text', value: 'Revised' },
+                assertions: [
+                  { kind: 'text', value: 'Revised' },
+                  { kind: 'text', value: 'English' },
+                ],
               },
             ],
           }
         : {
             ticketIds: ['QA-5', 'invented'],
+            outcomes: [
+              { answer: 1, statement: 'Must contain Revised' },
+              ...(JSON.parse(JSON.parse(raw).messages[1].content).answers?.[2] === 'English'
+                ? [{ answer: 3, statement: 'Must contain "English"' }]
+                : []),
+            ],
             summary: 'The catalog must use the revised title.',
             missing: fixture.model.length === 1 ? ['Which locale applies?'] : [],
           };
@@ -71,7 +80,9 @@ async function site(t: TestContext) {
     res.setHeader('Content-Type', 'text/html');
     if (req.url === '/')
       return res.end(
-        '<h1>' + fixture.title + '</h1><a href="/more">More</a><a href="/tab?view=settings">Options</a>',
+        '<p>English</p><h1>' +
+          fixture.title +
+          '</h1><a href="/more">More</a><a href="/tab?view=settings">Options</a>',
       );
     if (req.url === '/display')
       return res.end('<p' + (fixture.hidden ? ' hidden' : '') + '>' + fixture.title + '</p>');

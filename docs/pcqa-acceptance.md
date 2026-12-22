@@ -71,6 +71,19 @@ The [independent command-level suite](../automation/tests/pcqa-acceptance.test.t
 | W | 19, 32 | A late model match blocks execution, a stale disposition is rejected and a scoped decision allows distinct work. Check and time budgets bound scheduling between actions. |
 | X | 5, 6, 7, 18, 23, 25, 26, 27 and the full matrix | Run the new suite alongside existing lifecycle, service-plan, onboarding, no-test, isolated board, Level 4, clean-clone and pipeline regressions. |
 
+### Fourth audit remediation
+
+The [acceptance scenarios](../automation/tests/pcqa-acceptance.test.ts) use disposable applications. The matrix above remains the baseline for all 32 requirements.
+
+| Phase | Requirements revisited | Acceptance criteria |
+| --- | --- | --- |
+| Y | 11, 15 | Detect opposing active and passive permissions. Ask for a correction when an outcome is unresolved. Check every confirmed outcome against manual, model and adapter plans. |
+| Z | 3, 15, 24 | Reject a matching JSON body on an unexpected HTTP error. Check status and payload on one request. Detect prohibited browser text below the fold. |
+| AA | 17, 22, 24 | Hold writes when the operation build differs. Prevent reuse of an old plan after profile changes. Keep historical results. |
+| AB | 1, 2, 3, 8, 31 | Inspect unlinked dependencies, report excluded targets and detect changed behavior behind delegated navigation. |
+| AC | 19, 20 | Ignore canceled or completed local references. Retire queued confirmation requests when their revision expires. |
+| AD | 1–32 | Run repository regressions and browser scenarios. Inspect current versus historical verification after configuration changes. Repeat the adoption checks below for a real environment. |
+
 Run npm test for repository checks. With Chromium configured, set PCQA_TEST_BROWSER=1 and run node .local/build/automation/tests/pcqa.test.js for browser-enabled coverage. The controlled checks do not establish exhaustive discovery of an arbitrary product, universal natural-language understanding or live provider delivery.
 
 ## Before operational sign-off
