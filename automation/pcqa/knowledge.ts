@@ -6,15 +6,20 @@ import { readBoard } from '../task-source/provider.js';
 import { assertNonsecret, contained, readInput } from '../shared/store.js';
 import { allowed, hash, keyOf, latest, type Config, type State, type Scan, type Change } from './model.js';
 
-export function clean(value: string) {
+export function clean(value: string, limit = 800) {
   const text = value
     .replace(/\s+/g, ' ')
     .replace(/\b(?:token|password|key|secret|session|cookie|authorization)\s*[:=]\s*[^ ]+/gi, '[redacted]')
     .replace(/\S+@\S+\.\S+/g, '[email]')
     .replace(/\b[A-Za-z0-9_-]{32,}\b/g, '[identifier]')
-    .slice(0, 800);
+    .slice(0, limit);
   assertNonsecret(text);
   return text;
+}
+export function addInput(scan: Scan, source: string, value: string) {
+  const text = clean(value, 64001);
+  if (text.length > 64000) scan.gaps.push('source:' + source + ' (provide a narrower selection)');
+  scan.inputs!.push(text.slice(0, 64000));
 }
 export async function inventory(root: string, c: Config, scan: Scan) {
   const keys = new Set(c.roles.flatMap((r) => r.routes.map((route) => r.id + ':' + route)));
@@ -61,7 +66,7 @@ export async function inventory(root: string, c: Config, scan: Scan) {
         throw Error('Select context Markdown.');
       const text = readFileSync(contained(root, file), 'utf8');
       scan.sources.push(file + ' ' + hash(text));
-      scan.inputs.push(clean(text));
+      addInput(scan, file, text);
     } catch {
       scan.gaps.push('context:' + file);
     }
@@ -98,11 +103,29 @@ export function related(s: State, key: string) {
   return [...seen].sort();
 }
 export function matches(text: string, scan: Scan) {
+  const roots: Record<string, string> = {
+    withdrawal: 'withdraw',
+    withdrawals: 'withdraw',
+    cashout: 'withdraw',
+    payout: 'withdraw',
+    signin: 'login',
+    authentication: 'login',
+    refunds: 'refund',
+    reimbursement: 'refund',
+    checkout: 'payment',
+    payments: 'payment',
+    customers: 'customer',
+    balances: 'balance',
+  };
   const tokens = (s: string) =>
     new Set(
       s
         .toLowerCase()
+        .replace(/\b(sign in|log in)\b/g, 'login')
+        .replace(/\bcash out\b/g, 'cashout')
         .match(/[a-z0-9]{4,}/g)
+        ?.map((w) => (Object.hasOwn(roots, w) ? roots[w]! : w.replace(/s$/, '')))
+
         ?.filter(
           (w) =>
             ![
@@ -113,7 +136,9 @@ export function matches(text: string, scan: Scan) {
               'should',
               'page',
               'button',
-              'users',
+              'user',
+              'allow',
+              'customer',
               'must',
               'what',
               'change',
@@ -128,7 +153,7 @@ export function matches(text: string, scan: Scan) {
     .filter((ticket) => {
       const title = tokens(ticket.title);
       const common = [...title].filter((w) => words.has(w)).length;
-      return common >= 2 && common >= title.size * 0.5;
+      return text.split(/[\s,;]+/).includes(ticket.id) || (common >= 2 && common >= title.size * 0.5);
     })
     .map((t) => t.id);
 }
@@ -151,6 +176,14 @@ export function priority(s: State, x: Change) {
         (weights ? weights.criticality * 2 + weights.users + weights.urgency * 2 - weights.effort : 0),
     ),
   );
+}
+export function verificationBasis(s: State, key: string) {
+  return hash([
+    s.known[key]?.facts,
+    latest(s)?.deployment,
+    latest(s)?.map,
+    related(s, key).map((k) => [k, s.known[k]?.facts, s.known[k]?.build]),
+  ]);
 }
 export function history(s: State, since?: string) {
   const cutoff = since ? Date.parse(since) : 0;
@@ -176,13 +209,13 @@ export function history(s: State, since?: string) {
         ...t.verified,
         current:
           t.verified!.build === o.build &&
-          t.verified!.basis ===
-            hash([
-              o.facts,
-              latest(s)?.deployment,
-              latest(s)?.map,
-              related(s, key).map((k) => s.known[k]?.facts),
-            ]) &&
+          t.status === 'closed' &&
+          t.verified!.basis === verificationBasis(s, key) &&
+          [key, ...related(s, key)].every(
+            (k) =>
+              latest(s)?.observations.some((o) => keyOf(o) === k) &&
+              !latest(s)?.gaps.some((g) => g.startsWith(k + '#')),
+          ) &&
           current.some((x) => x.id === t.change && x.status === 'confirmed'),
       }));
     return {
@@ -192,6 +225,15 @@ export function history(s: State, since?: string) {
       confirmed: current.filter((x) => x.status === 'confirmed').map((x) => x.id),
       verification,
       neverVerified: !verification.length,
+      expired: verification.filter((v) => !v.current).map((v) => v.id),
+      awaitingRetest: s.board
+        .filter(
+          (t) =>
+            t.attempt > 1 &&
+            !['closed', 'superseded', 'linked'].includes(t.status) &&
+            current.some((x) => x.id === t.change),
+        )
+        .map((t) => t.id),
       contradictions: s.board
         .filter((t) => t.status === 'defect' && current.some((x) => x.id === t.change))
         .map((t) => t.id),
@@ -202,7 +244,12 @@ export function history(s: State, since?: string) {
     inventory,
     unverified: changes.filter(
       (x) =>
-        !s.board.some((t) => t.change === x.id && t.verified) &&
+        x.status !== 'superseded' &&
+        !s.board.some(
+          (t) =>
+            t.change === x.id &&
+            inventory.some((o) => o.verification.some((v) => v.id === t.id && v.current)),
+        ) &&
         x.decision !== 'no-test' &&
         x.status !== 'dismissed',
     ),

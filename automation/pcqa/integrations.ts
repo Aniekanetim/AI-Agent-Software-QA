@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { requireText, assertNonsecret } from '../shared/store.js';
-import { clean } from './knowledge.js';
+import { addInput, clean } from './knowledge.js';
 import { hash, type Config, type Scan } from './model.js';
 
 export type Destination =
@@ -8,7 +8,12 @@ export type Destination =
   | { kind: 'teams'; team: string; target: string }
   | { kind: 'jira'; site: string; target: string; issueType: string }
   | { kind: 'desktop' | 'assistant' };
-export type Feed = { name: string; kind: 'github' | 'slack' | 'figma' | 'json'; target: string; pointer?: string };
+export type Feed = {
+  name: string;
+  kind: 'github' | 'slack' | 'figma' | 'json';
+  target: string;
+  pointer?: string;
+};
 export function endpoint(raw: string) {
   const url = new URL(raw);
   if (
@@ -55,7 +60,8 @@ async function api(url: string, headers: Record<string, string>, body?: unknown)
 }
 export function pointer(data: unknown, path?: string) {
   for (const part of path?.split('.') ?? []) {
-    if (!data || typeof data !== 'object' || !Object.hasOwn(data, part)) throw Error('Missing configured field.');
+    if (!data || typeof data !== 'object' || !Object.hasOwn(data, part))
+      throw Error('Missing configured field.');
     data = (data as Record<string, unknown>)[part];
   }
   if (data === undefined || data === null) throw Error('No data returned.');
@@ -79,13 +85,23 @@ export async function gather(c: Config, scan: Scan, guard: () => void) {
       if (feed.kind === 'github') {
         const base = repo(feed.target);
         const headers = bearer('GITHUB_TOKEN');
-        const issues = await api(base + '/issues?state=open&per_page=100', headers);
-        if (!Array.isArray(issues)) throw Error('Missing issues.');
+        const issues: Record<string, any>[] = [];
+        for (let page = 1; page <= 20; page++) {
+          guard();
+          const batch = await api(base + '/issues?state=open&per_page=100&page=' + page, headers);
+          if (!Array.isArray(batch)) throw Error('Missing issues.');
+          issues.push(...batch);
+          if (batch.length < 100) break;
+          if (page === 20) scan.gaps.push('source:' + feed.name + ' issue limit');
+        }
         for (const issue of issues.filter((i) => !i.pull_request))
           scan.tickets!.push({ id: issue.html_url, title: clean(issue.title) });
         data = {
           issues: issues.map((i) => [i.number, i.title]),
-          commits: (await api(base + '/commits?per_page=20', headers)).map((i: any) => [i.sha, i.commit.message]),
+          commits: (await api(base + '/commits?per_page=20', headers)).map((i: any) => [
+            i.sha,
+            i.commit.message,
+          ]),
         };
       } else if (feed.kind === 'slack') {
         const response = await api(
@@ -93,15 +109,32 @@ export async function gather(c: Config, scan: Scan, guard: () => void) {
           bearer('SLACK_TOKEN'),
         );
         if (!response.ok) throw Error('Slack unavailable.');
-        data = response.messages.map((m: any) => m.text);
+        const messages = response.messages.map((m: any) => m.text);
+        let next = response;
+        for (let page = 1; next.has_more && page < 10; page++) {
+          guard();
+          const cursor = next.response_metadata?.next_cursor;
+          if (!cursor) break;
+          next = await api(
+            'https://slack.com/api/conversations.history?channel=' +
+              enc(feed.target) +
+              '&limit=15&cursor=' +
+              enc(cursor),
+            bearer('SLACK_TOKEN'),
+          );
+          if (!next.ok) throw Error('Slack unavailable.');
+          messages.push(...next.messages.map((m: any) => m.text));
+        }
+        if (next.has_more) scan.gaps.push('source:' + feed.name + ' message limit');
+        data = messages;
       } else if (feed.kind === 'figma')
-        data = await api('https://api.figma.com/v1/files/' + enc(feed.target) + '?depth=2', {
+        data = await api('https://api.figma.com/v1/files/' + enc(feed.target), {
           'X-Figma-Token': secret('FIGMA_TOKEN'),
         });
       else data = await api(endpoint(feed.target).href, {});
       const selected = pointer(data, feed.pointer);
       scan.sources.push(feed.name + ' ' + hash(selected));
-      scan.inputs!.push(clean(JSON.stringify(selected)));
+      addInput(scan, feed.name, JSON.stringify(selected));
     } catch {
       scan.gaps.push('source:' + feed.name);
     }
@@ -164,7 +197,11 @@ export async function send(d: Destination, text: string, key: string, existing?:
     case 'teams':
       ref = (
         await api(
-          'https://graph.microsoft.com/v1.0/teams/' + enc(d.team) + '/channels/' + enc(d.target) + '/messages',
+          'https://graph.microsoft.com/v1.0/teams/' +
+            enc(d.team) +
+            '/channels/' +
+            enc(d.target) +
+            '/messages',
           bearer('GRAPH_TOKEN'),
           { body: { contentType: 'text', content: text } },
         )
@@ -192,7 +229,11 @@ export async function send(d: Destination, text: string, key: string, existing?:
     }
     case 'jira': {
       if (!/^[a-z0-9-]+\.atlassian\.net$/.test(d.site)) throw Error('Use an approved Jira cloud site.');
-      const doc = { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+      const doc = {
+        version: 1,
+        type: 'doc',
+        content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
+      };
       const result = await api(
         'https://' + d.site + '/rest/api/3/issue' + (existing ? '/' + enc(existing) + '/comment' : ''),
         {

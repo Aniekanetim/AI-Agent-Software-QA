@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { evidence } from '../shared/store.js';
 import { history, related, matches } from '../pcqa/knowledge.js';
-import { command, run, worker } from '../pcqa/index.js';
+import { command, run, worker, status } from '../pcqa/index.js';
 import { configure, respond } from '../pcqa/register.js';
 import { empty, policy, read, validate, type Config } from '../pcqa/model.js';
 import { remotePlan } from '../pcqa/remote.js';
@@ -19,6 +19,8 @@ async function site(t: TestContext) {
   const root = mkdtempSync(resolve(tmpdir(), 'qa-v2-'));
   const fixture = {
     title: 'Original',
+    hidden: false,
+    action: 'Open',
     build: 'A',
     watch: '1',
     post: [] as number[],
@@ -40,10 +42,16 @@ async function site(t: TestContext) {
             impact: 'Heading',
             strategy: 'Check the title',
             cases: [
-              { role: 'guest', route: '/', expected: 'Heading', assertion: { kind: 'text', value: 'Revised' } },
+              {
+                role: 'guest',
+                route: '/',
+                expected: 'Heading',
+                assertion: { kind: 'text', value: 'Revised' },
+              },
             ],
           }
         : {
+            ticketIds: ['QA-5', 'invented'],
             summary: 'The catalog must use the revised title.',
             missing: fixture.model.length === 1 ? ['Which locale applies?'] : [],
           };
@@ -64,6 +72,16 @@ async function site(t: TestContext) {
     if (req.url === '/')
       return res.end(
         '<h1>' + fixture.title + '</h1><a href="/more">More</a><a href="/tab?view=settings">Options</a>',
+      );
+    if (req.url === '/display')
+      return res.end('<p' + (fixture.hidden ? ' hidden' : '') + '>' + fixture.title + '</p>');
+    if (req.url === '/button')
+      return res.end(
+        '<button onclick="openView()">' +
+          fixture.action +
+          '</button><script>function openView(){document.body.textContent=' +
+          JSON.stringify(fixture.title) +
+          '}</script>',
       );
     if (req.url === '/ui')
       return res.end(
@@ -99,7 +117,7 @@ async function site(t: TestContext) {
     assert.ok(candidate, JSON.stringify(read(root).runs.at(-1)?.gaps));
     await reply('baseline', candidate, 'Reviewed');
   }
-  async function confirm(first = 'Must show "Revised"', second = 'No exceptions') {
+  async function confirm(first = 'Must contain "Revised"', second = 'No exceptions') {
     const id = read(root).changes.find((x) => x.status === 'open')!.id;
     await reply('answer', id, first);
     await reply('answer', id, second);
@@ -267,7 +285,10 @@ test('C, G: boundary cases execute only with approved operation, data and write 
   await f.baseline(c);
   f.fixture.title = 'Revised';
   await run(f.root);
-  await f.confirm('amount accepts integers 2 to 5 inclusive, valid HTTP 200, invalid HTTP 422', 'No exceptions');
+  await f.confirm(
+    'amount accepts integers 2 to 5 inclusive, valid HTTP 200, invalid HTTP 422',
+    'No exceptions',
+  );
   await run(f.root);
   assert.equal(f.fixture.post.length, 0);
   assert.equal(read(f.root).board[0]!.blocked, 'Denied write');
@@ -279,7 +300,10 @@ test('C, G: boundary cases execute only with approved operation, data and write 
 
 test('F: monitored build change triggers inspection without manual event delivery', async (t) => {
   const f = await site(t);
-  await f.baseline({ ...f.config, watches: [{ type: 'build', url: f.origin + '/signal', pointer: 'version' }] });
+  await f.baseline({
+    ...f.config,
+    watches: [{ type: 'build', url: f.origin + '/signal', pointer: 'version' }],
+  });
   f.fixture.watch = '2';
   f.fixture.title = 'Updated';
   const { edit } = await import('../pcqa/model.js');
@@ -310,7 +334,14 @@ test('D: candidate matching and native provider receipts use controlled transpor
     urls.push(url);
     return Response.json({ ok: true, channel: 'C', ts: '1', id: '123', number: 9, key: 'Q-1' });
   });
-  for (const name of ['GRAPH_TOKEN', 'CLICKUP_TOKEN', 'GITHUB_TOKEN', 'JIRA_TOKEN', 'JIRA_EMAIL', 'SLACK_TOKEN']) {
+  for (const name of [
+    'GRAPH_TOKEN',
+    'CLICKUP_TOKEN',
+    'GITHUB_TOKEN',
+    'JIRA_TOKEN',
+    'JIRA_EMAIL',
+    'SLACK_TOKEN',
+  ]) {
     const key = 'PCQA_' + name,
       old = process.env[key];
     process.env[key] = 'fixture';
@@ -361,7 +392,9 @@ test('G: signed reviewer evidence rejects replay, forged identity and unauthoriz
   });
   const r = { actor: 'QA', source: 'review', id: 'first', text: 'Accepted' };
   assert.throws(() => respond(state, 'baseline', r), /signature/);
-  const signature = sign(null, Buffer.from(signedPayload(state, 'baseline', r)), privateKey).toString('base64');
+  const signature = sign(null, Buffer.from(signedPayload(state, 'baseline', r)), privateKey).toString(
+    'base64',
+  );
   respond(state, 'baseline', { ...r, signature });
   assert.throws(() => respond(state, 'baseline', { ...r, signature }), /already recorded/);
   assert.equal(policy(c).submit, 'auto');
@@ -408,7 +441,10 @@ test('B, D, G: scoped contact, priority, no-test, related tickets and audited QA
   f.fixture.title = 'Updated';
   await run(f.root);
   const change = read(f.root).changes[0]!;
-  const contact = (await f.invoke('contact', { channel: 'team' }, change.id)) as { id: string; revision: string };
+  const contact = (await f.invoke('contact', { channel: 'team' }, change.id)) as {
+    id: string;
+    revision: string;
+  };
   await run(f.root);
   assert.equal(read(f.root).notices.find((n) => n.id === contact.id)?.state, 'queued');
   await f.reply('authorize-contact', contact.id, 'Approved', { revision: contact.revision });
@@ -465,4 +501,235 @@ test('G: transaction clarification does not advance on missing intent or excepti
   );
   assert.ok(read(f.root).changes[0]!.revision);
   assert.equal(read(f.root).board.length, 0);
+});
+
+function quoteConfig(c: Config): Config {
+  return {
+    ...c,
+    roles: [{ id: 'guest', routes: ['/quote'] }],
+    operations: ['quote'],
+    profiles: {
+      quote: {
+        role: 'guest',
+        route: '/quote',
+        permission: 'simulation',
+        method: 'POST',
+        fields: ['amount'],
+        body: { amount: '{amount}' },
+      },
+    },
+  };
+}
+
+test('I, O: only the latest corrected contract reaches planning and the worker respects the check budget', async (t) => {
+  const f = await site(t);
+  await f.baseline({ ...quoteConfig(f.config), checksPerRun: 2 });
+  f.fixture.title = 'Changed';
+  await run(f.root);
+  const rule = (range: string) =>
+    'amount accepts integers ' + range + ' inclusive, valid HTTP 200, invalid HTTP 422';
+  await f.reply('answer', 'CHG-1', rule('2 to 5'));
+  await f.reply('answer', 'CHG-1', 'No exceptions');
+  await f.reply('correct', 'CHG-1', rule('4 to 6'), { replaces: 1 });
+  await f.reply('correct', 'CHG-1', 'Correction: ' + rule('10 to 20'));
+  const x = read(f.root).changes[0]!;
+  assert.deepEqual(x.requirements, [rule('10 to 20'), 'No exceptions']);
+  assert.doesNotMatch(x.summary!, /2 to 5|4 to 6/);
+  assert.equal(read(f.root).board.length, 0);
+  await f.reply('confirm', x.id, 'Corrected', { revision: x.revision });
+  await run(f.root);
+  assert.deepEqual(f.fixture.post, [9, 10]);
+  await run(f.root);
+  await run(f.root);
+  assert.deepEqual(f.fixture.post, [9, 10, 15, 20, 21]);
+  assert.equal(read(f.root).board[0]!.status, 'defect');
+});
+
+test('I, M: resume restores the outstanding question, then changed context invalidates consent', async (t) => {
+  const f = await site(t);
+  mkdirSync(resolve(f.root, 'Project Context'));
+  const doc = 'Project Context/rules.md';
+  writeFileSync(resolve(f.root, doc), 'Guests can view the heading');
+  await f.baseline({ ...f.config, context: [doc] });
+  f.fixture.title = 'Revised';
+  await run(f.root);
+  const question = status(read(f.root)).currentQuestion;
+  assert.ok(question);
+  await f.reply('defer', 'CHG-1', 'Later');
+  await f.reply('resume-change', 'CHG-1', 'Continue');
+  await run(f.root);
+  assert.equal(status(read(f.root)).currentQuestion, question);
+  await f.reply('answer', 'CHG-1', 'Must contain "Revised"');
+  await f.reply('answer', 'CHG-1', 'No exceptions');
+  const revision = read(f.root).changes[0]!.revision;
+  assert.ok(revision);
+  writeFileSync(resolve(f.root, doc), 'Guests must not see this heading');
+  await run(f.root);
+  assert.match(status(read(f.root)).currentQuestion!, /evidence changed/);
+  await assert.rejects(f.reply('confirm', 'CHG-1', 'OK', { revision }), /confirmation/);
+  assert.equal(read(f.root).changes[0]!.priorReviews![0]!.revision, revision);
+  await f.reply('answer', 'CHG-1', 'Guests have no access');
+  await f.reply('answer', 'CHG-1', 'No exceptions');
+  assert.deepEqual(read(f.root).changes[0]!.requirements, ['Guests have no access', 'No exceptions']);
+  assert.equal(read(f.root).board.length, 0);
+});
+
+test('K: denied discovery data produces a coverage gap without issuing the request', async (t) => {
+  const f = await site(t);
+  const c = quoteConfig(f.config);
+  c.profiles!.quote!.permission = 'test-data';
+  c.profiles!.quote!.body = { amount: '3' };
+  c.discovery = [{ role: 'guest', route: '/quote', operation: 'quote', permission: 'test-data' }];
+  await f.invoke('configure', { ...c, overrides: { data: 'deny' } });
+  await run(f.root);
+  assert.deepEqual(f.fixture.post, []);
+  assert.deepEqual(read(f.root).runs[0]!.gaps, ['guest:/quote#quote']);
+  assert.equal(read(f.root).candidate, undefined);
+});
+
+for (const action of ['strategy', 'cases', 'data'] as const)
+  test('K: deny ' + action + ' before any plan is drafted', async (t) => {
+    const f = await site(t);
+    await f.baseline({ ...f.config, overrides: { [action]: 'deny' } });
+    f.fixture.title = 'Revised';
+    await run(f.root);
+    await f.confirm();
+    await run(f.root);
+    const task = read(f.root).board[0]!;
+    assert.equal(task.plan, undefined);
+    assert.equal(task.blocked, 'Denied ' + action);
+    assert.equal(task.results.length, 0);
+  });
+
+test('J: HTTP alone cannot establish a display requirement', async (t) => {
+  const f = await site(t);
+  await f.baseline();
+  f.fixture.title = 'Revised';
+  await run(f.root);
+  await f.confirm('Must display "Revised"');
+  await run(f.root);
+  assert.match(read(f.root).board[0]!.blocked!, /Browser rendering/);
+  assert.equal(read(f.root).board[0]!.verified, undefined);
+});
+
+test('N: expired verification is returned as unverified and retains its original evidence', async (t) => {
+  const f = await site(t);
+  await f.baseline();
+  f.fixture.title = 'Revised';
+  await run(f.root);
+  await f.confirm();
+  await run(f.root);
+  assert.equal(history(read(f.root)).unverified.length, 0);
+  f.fixture.build = 'B';
+  await run(f.root);
+  const h = history(read(f.root));
+  assert.equal(h.inventory[0]!.verification[0]!.current, false);
+  assert.deepEqual(h.inventory[0]!.expired, ['PCQA-1']);
+  assert.deepEqual(
+    h.unverified.map((x) => x.id),
+    ['CHG-1'],
+  );
+});
+
+test('O: related titles and provider acceptance require human disposition', async (t) => {
+  const f = await site(t);
+  const { edit } = await import('../pcqa/model.js');
+  await f.baseline();
+  const scan = read(f.root).runs[0]!;
+  scan.tickets = [{ id: 'QA-1', title: 'Allow customers to withdraw wallet balances' }];
+  assert.deepEqual(matches('New withdrawal button on wallet dashboard', scan), ['QA-1']);
+  edit(f.root, (s) => {
+    s.notices[0]!.state = 'accepted';
+  });
+  const id = read(f.root).notices[0]!.id;
+  await assert.rejects(f.reply('ack', id, 'Received'), /delivery/);
+  await f.reply('delivery', id, 'Verified receipt');
+  await f.reply('ack', id, 'Read');
+  assert.ok(read(f.root).notices[0]!.acknowledged);
+});
+
+if (process.env.PCQA_TEST_BROWSER === '1') {
+  test('J, N, P: hidden text fails in Chrome and a visible fix is independently retested', async (t) => {
+    const f = await site(t);
+    await f.baseline({ ...f.config, browser: true, roles: [{ id: 'guest', routes: ['/display'] }] });
+    f.fixture.title = 'Approved';
+    f.fixture.hidden = true;
+    await run(f.root);
+    await f.confirm('Must display "Approved"');
+    await run(f.root);
+    const task = read(f.root).board[0]!;
+    assert.equal(task.status, 'defect');
+    assert.equal(task.results[0]!.passed, false);
+    f.fixture.hidden = false;
+    await run(f.root);
+    const done = read(f.root).board[0]!;
+    assert.equal(done.status, 'closed');
+    assert.deepEqual(
+      done.results.map((r) => r.passed),
+      [false, true],
+    );
+  });
+  test('L: observe ordinary scripted navigation and report unapproved controls', async (t) => {
+    const f = await site(t);
+    await f.baseline({ ...f.config, browser: true, roles: [{ id: 'guest', routes: ['/button'] }] });
+    f.fixture.title = 'Changed';
+    await run(f.root);
+    assert.ok(read(f.root).changes.some((x) => x.facet === 'interactive:0'));
+    f.fixture.action = 'Delete';
+    await run(f.root);
+    assert.ok(read(f.root).runs.at(-1)!.gaps.includes('guest:/button#interactive'));
+  });
+}
+
+test('I: changed evidence supersedes confirmed work before planning', async (t) => {
+  const f = await site(t);
+  mkdirSync(resolve(f.root, 'Project Context'));
+  const doc = 'Project Context/decision.md';
+  writeFileSync(resolve(f.root, doc), 'Revised');
+  await f.baseline({ ...f.config, context: [doc] });
+  f.fixture.title = 'Revised';
+  await run(f.root);
+  await f.confirm();
+  writeFileSync(resolve(f.root, doc), 'Original');
+  await run(f.root);
+  const s = read(f.root);
+  assert.equal(s.board[0]!.status, 'superseded');
+  assert.equal(s.board[0]!.plan, undefined);
+  assert.equal(s.changes[1]!.status, 'open');
+});
+
+test('L: static inspection reports dynamic pages outside HTTP coverage', async (t) => {
+  const f = await site(t);
+  await f.invoke('configure', { ...f.config, roles: [{ id: 'guest', routes: ['/button'] }] });
+  await run(f.root);
+  assert.deepEqual(read(f.root).runs[0]!.gaps, ['guest:/button#requires-browser']);
+  assert.equal(read(f.root).candidate, undefined);
+});
+
+test('O: interrupted dispatch requires reconciliation and never retries automatically', async (t) => {
+  const f = await site(t);
+  const { edit } = await import('../pcqa/model.js');
+  await f.baseline();
+  edit(f.root, (s) => {
+    s.notices[0]!.state = 'sending';
+  });
+  await run(f.root);
+  assert.equal(read(f.root).notices[0]!.state, 'uncertain');
+});
+
+test('O: opt-in model ticket suggestions must exist on the selected board and require disposition', async (t) => {
+  const f = await site(t);
+  await f.baseline({ ...f.config, model: { url: f.origin + '/model', name: 'fixture', matchTickets: true } });
+  f.fixture.title = 'Revised';
+  await run(f.root);
+  const { edit } = await import('../pcqa/model.js');
+  edit(f.root, (s) => {
+    s.runs.at(-1)!.tickets = [{ id: 'QA-5', title: 'Restyle product index' }];
+  });
+  for (const answer of ['Rename catalog', 'Everyone', 'English']) await f.reply('answer', 'CHG-1', answer);
+  const x = read(f.root).changes[0]!;
+  assert.deepEqual(x.suggested, ['QA-5']);
+  await assert.rejects(f.reply('confirm', x.id, 'OK', { revision: x.revision }), /ticket matches/);
+  await f.reply('confirm', x.id, 'Existing ticket', { revision: x.revision, ticket: 'QA-5' });
+  assert.equal(read(f.root).board[0]!.status, 'linked');
 });

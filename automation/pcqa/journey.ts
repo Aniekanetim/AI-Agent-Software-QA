@@ -25,7 +25,9 @@ export function validateProfiles(c: Config) {
     if (
       !c.roles.some((r) => r.id === p.role && r.routes.includes(p.route)) ||
       !allowed(c, p.route) ||
-      !['read', 'test-data', 'reversible', 'simulation', 'cleanup', 'accounts', 'write'].includes(p.permission)
+      !['read', 'test-data', 'reversible', 'simulation', 'cleanup', 'accounts', 'write'].includes(
+        p.permission,
+      )
     )
       throw Error('Invalid operation scope.');
     if (p.method && !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(p.method))
@@ -50,11 +52,20 @@ export function validateProfiles(c: Config) {
       throw Error('Discovery scope mismatch.');
   }
 }
-export function assertion(k: Check, status: number, body: string, visible = false) {
+export async function rendered(page: Page, selector = 'body') {
+  const scope = page.locator(selector);
+  if (!(await scope.isVisible())) return '';
+  return (await scope.innerText()).replace(/\s+/g, ' ').trim();
+}
+export function assertion(k: Check, status: number, body: string, visible = false, displayed?: string) {
   const a = k.assertion;
   if (!a) return status < 400 && body.includes(k.contains!);
   if (a.kind === 'status') return status === Number(a.value);
-  if (a.kind === 'visible') return status < 400 && visible;
+  if (a.kind === 'rendered') {
+    if (displayed === undefined) throw Error('Incomplete inspection. Browser rendering required.');
+    return status >= 200 && status < 300 && displayed.includes(a.value);
+  }
+  if (a.kind === 'visible' || a.kind === 'enabled') return status < 400 && visible;
   if (a.kind === 'json') {
     let value = JSON.parse(body);
     for (const part of a.path!.split('.')) {
@@ -64,7 +75,8 @@ export function assertion(k: Check, status: number, body: string, visible = fals
     return JSON.stringify(value) === a.value;
   }
   return (
-    status < 400 && (a.kind === 'absent' ? !body.includes(a.value) : a.kind === 'text' && body.includes(a.value))
+    status < 400 &&
+    (a.kind === 'absent' ? !body.includes(a.value) : a.kind === 'text' && body.includes(a.value))
   );
 }
 export async function perform(
@@ -111,7 +123,11 @@ export async function perform(
             await el.check();
             break;
           case 'upload':
-            await el.setInputFiles({ name: 'fixture.txt', mimeType: 'text/plain', buffer: Buffer.from(value) });
+            await el.setInputFiles({
+              name: 'fixture.txt',
+              mimeType: 'text/plain',
+              buffer: Buffer.from(value),
+            });
             break;
           case 'wait':
             await el.waitFor({ state: 'visible' });
@@ -122,13 +138,20 @@ export async function perform(
         }
       }
       if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
-      body = await page.locator(p.selector ?? 'body').innerText();
+      body = await rendered(page, p.selector);
+      if (k.assertion?.kind === 'enabled') {
+        const element = page.locator(k.assertion.value);
+        visible = (await element.isVisible()) && (await element.isEnabled());
+      }
       if (k.assertion?.kind === 'visible') visible = await page.locator(k.assertion.value).isVisible();
     } finally {
       await page.close();
     }
   } else {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'Idempotency-Key': hash(key) };
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': hash(key),
+    };
     if (p.tokenEnv) {
       const token = process.env[p.tokenEnv];
       requireText(token);
@@ -144,7 +167,9 @@ export async function perform(
         method === 'GET'
           ? undefined
           : JSON.stringify(
-              Object.fromEntries(Object.entries(p.body ?? {}).map(([name, value]) => [name, interpolate(value)])),
+              Object.fromEntries(
+                Object.entries(p.body ?? {}).map(([name, value]) => [name, interpolate(value)]),
+              ),
             ),
     });
     status = response.status;
@@ -152,7 +177,7 @@ export async function perform(
   }
   if (!status) throw Error('Unknown journey result.');
   return {
-    passed: assertion(k, status, body, visible),
+    passed: assertion(k, status, body, visible, p.steps ? body : undefined),
     status,
     fingerprint: hash([status, body]),
     reference: 'HTTP ' + status + ' SHA-256 ' + hash(body),
@@ -160,8 +185,30 @@ export async function perform(
 }
 
 // Explore reversible controls only. Replay each branch from the starting page with writes blocked.
-export async function expand(page: Page, url: string, limit: number, guard: () => void) {
-  const selector = '[role=tab],summary,button[aria-controls],button[aria-haspopup],[role=button][aria-expanded]';
+export async function expand(
+  page: Page,
+  url: string,
+  limit: number,
+  guard: () => void,
+  mapped: string[] = [],
+) {
+  const selector = '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a)';
+  const navigable = (item: ReturnType<Page['locator']>) =>
+    item.evaluate((n) => {
+      if (n.closest('form') || n.hasAttribute('form') || n.matches('[type=submit],[type=reset]'))
+        return false;
+      const label = n.getAttribute('aria-label') || n.textContent || n.getAttribute('value') || '';
+      if (
+        /\b(delete|remove|send|buy|pay|submit|logout|sign out|save|create|confirm|cancel|transfer)\b/i.test(
+          label,
+        )
+      )
+        return false;
+      return (
+        n.matches('[role=tab],summary,[aria-controls],[aria-haspopup],[aria-expanded]') ||
+        /^(open|view|show|more|next|previous|expand|details|menu|close|back)\b/i.test(label.trim())
+      );
+    });
   const queue: number[][] = [[]],
     seen = new Set<string>(),
     links: string[] = [],
@@ -179,9 +226,34 @@ export async function expand(page: Page, url: string, limit: number, guard: () =
         await page.goto(url);
         for (const index of path) {
           guard();
-          await page.locator(selector).nth(index).click({ timeout: 2000 });
+          const target = page.locator(selector).nth(index);
+          if (!(await navigable(target))) throw Error('Changed navigation control.');
+          await target.click({ timeout: 2000 });
         }
         if (new URL(page.url()).origin !== new URL(url).origin) throw Error('Unexpected origin.');
+      }
+      // Only explicitly declared journey selectors account for controls we cannot safely probe.
+      const covered = async (selector: string, index: number) => {
+        const handle = await page.locator(selector).nth(index).elementHandle({ timeout: 1500 });
+        if (!handle) return false;
+        try {
+          for (const step of mapped)
+            if (
+              await page
+                .locator(step)
+                .evaluateAll((nodes, current) => nodes.some((node) => node === current), handle)
+            )
+              return true;
+          return false;
+        } finally {
+          await handle.dispose();
+        }
+      };
+      const controls =
+        'iframe,canvas,input:not([type=hidden],[type=button]),select,textarea,[contenteditable=true]';
+      const fields = page.locator(controls);
+      for (let j = 0; j < (await fields.count()); j++) {
+        if ((await fields.nth(j).isVisible()) && !(await covered(controls, j))) incomplete = true;
       }
       const text = await page.locator('body').innerText({ timeout: 3000 });
       const shape = hash([
@@ -189,7 +261,9 @@ export async function expand(page: Page, url: string, limit: number, guard: () =
         text,
         await page
           .locator(selector)
-          .evaluateAll((ns) => ns.map((n) => [n.getAttribute('aria-selected'), n.getAttribute('aria-expanded')])),
+          .evaluateAll((ns) =>
+            ns.map((n) => [n.getAttribute('aria-selected'), n.getAttribute('aria-expanded')]),
+          ),
       ]);
       if (seen.has(shape)) continue;
       seen.add(shape);
@@ -201,8 +275,11 @@ export async function expand(page: Page, url: string, limit: number, guard: () =
       for (let j = 0; j < (await items.count()); j++) {
         const item = items.nth(j);
         if (!(await item.isVisible()) || !(await item.isEnabled())) continue;
-        if (await item.evaluate((n) => n.matches('button[type=submit],button:not([type])') && !!n.closest('form')))
+        const safe = await navigable(item);
+        if (!safe) {
+          if (!(await covered(selector, j))) incomplete = true;
           continue;
+        }
         if (queue.length <= limit) queue.push([...path, j]);
         else incomplete = true;
       }

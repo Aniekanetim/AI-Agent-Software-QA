@@ -1,6 +1,6 @@
 import { authenticate } from './runtime.js';
 import { matches, priority as score, related } from './knowledge.js';
-import { gaps, version } from './reasoning.js';
+import { effective, gaps, version } from './reasoning.js';
 import { requireText } from '../shared/store.js';
 import {
   actions,
@@ -82,11 +82,13 @@ export function configure(s: State, config: Config) {
 
 function ask(x: Change) {
   const answers = x.conversation.filter((m) => m.kind === 'answer');
-  if (!answers.length) return 'What is the intended behavior of this ' + x.facet + ' change at ' + x.key + '?';
+  if (!answers.length)
+    return 'What is the intended behavior of this ' + x.facet + ' change at ' + x.key + '?';
   const missing = gaps(x);
   if (missing.length) return missing[0]!;
   if (answers.length === 1) {
-    if (/permission|access|role/i.test(answers[0]!.text)) return 'Which roles are allowed to use this feature?';
+    if (/permission|access|role/i.test(answers[0]!.text))
+      return 'Which roles are allowed to use this feature?';
     if (/limit|fee|price/i.test(answers[0]!.text)) return 'What bounds and exceptions apply to this rule?';
     return 'Which rules, restrictions or exceptions apply to this behavior?';
   }
@@ -95,6 +97,14 @@ function ask(x: Change) {
 export function basis(s: State, x: Change) {
   const o = s.known[x.key];
   return hash([x.id, x.scan, x.summary, x.sources, o?.build, o?.facts[x.facet], x.conversation]);
+}
+export function evidenceKey(scan: Scan) {
+  return hash([
+    scan.map,
+    scan.sources,
+    scan.inputs,
+    scan.gaps.filter((g) => /^(source|context|map|board):/.test(g)),
+  ]);
 }
 export function record(s: State, scan: Scan) {
   active(s);
@@ -108,6 +118,7 @@ export function record(s: State, scan: Scan) {
     }
     return;
   }
+  const evidence = evidenceKey(scan);
   for (const o of scan.observations) {
     const key = keyOf(o),
       old = s.known[key];
@@ -120,10 +131,55 @@ export function record(s: State, scan: Scan) {
       : changed.filter((f) => f !== 'visual' || changed.length === 1);
     const fixes = new Set<string>();
     const deployed =
-      !!old && (old.build !== o.build || (!!scan.deployment && scan.deployment !== s.runs.at(-2)?.deployment));
+      !!old &&
+      (old.build !== o.build || (!!scan.deployment && scan.deployment !== s.runs.at(-2)?.deployment));
+    // Shared sources without route bindings can affect every requirement.
+    for (const x of s.changes.filter(
+      (x) => x.key === key && (x.status === 'confirmed' || x.status === 'open' || x.status === 'deferred'),
+    )) {
+      const original = s.runs.find((r) => r.id === x.scan);
+      const previous = x.evidence ?? (original && evidenceKey(original));
+      if (previous === evidence) continue;
+      if (x.status === 'confirmed') {
+        if (!changes.includes(x.facet)) changes.push(x.facet);
+        continue;
+      }
+      (x.priorReviews ??= []).push({
+        scan: x.scan,
+        summary: x.summary,
+        revision: x.revision,
+        conversation: x.conversation,
+      });
+      x.conversation = [];
+      x.scan = scan.id;
+      x.sources = scan.sources;
+      x.evidence = evidence;
+      delete x.revision;
+      delete x.summary;
+      delete x.analysis;
+      delete x.modelRevision;
+      delete x.requirements;
+      x.conversation.push(
+        message('question', 'Supporting evidence changed. What is the current requirement?'),
+      );
+      notify(s, x.id + ' supporting evidence changed. Review the latest sources before confirming.');
+    }
+    for (const x of s.changes.filter((x) => x.key === key && x.status === 'open' && x.revision)) {
+      const candidates = matches([x.key, x.detail, ...effective(x)].join(' '), scan);
+      if (
+        s.config?.model?.matchTickets === true
+          ? x.ticketSnapshot !== hash(scan.tickets)
+          : hash(candidates) !== hash(x.suggested ?? [])
+      ) {
+        delete x.revision;
+        delete x.summary;
+      }
+    }
     if (deployed) {
       for (const x of s.changes.filter((x) => x.key === key && x.status === 'confirmed')) {
-        const t = s.board.find((t) => t.change === x.id && !['closed', 'superseded', 'linked'].includes(t.status));
+        const t = s.board.find(
+          (t) => t.change === x.id && !['closed', 'superseded', 'linked'].includes(t.status),
+        );
         if (!t || t.pending || changes.includes(x.facet) || changes.includes('status')) continue;
         if (
           t.status === 'defect' &&
@@ -143,7 +199,9 @@ export function record(s: State, scan: Scan) {
         changes.push(x.facet);
       }
     }
-    for (const x of s.changes.filter((x) => x.key === key && !['superseded', 'dismissed'].includes(x.status))) {
+    for (const x of s.changes.filter(
+      (x) => x.key === key && !['superseded', 'dismissed'].includes(x.status),
+    )) {
       if (
         changes.includes(x.facet) ||
         changes.includes('status') ||
@@ -153,11 +211,11 @@ export function record(s: State, scan: Scan) {
         if (
           task?.status === 'defect' &&
           !task.pending &&
-          x.facet !== 'visual' &&
-          changes.length === 1 &&
-          x.facet === changes[0] &&
+          x.evidence === evidence &&
+          changes.includes(x.facet) &&
           task.plan?.cases.some(
-            (k, i) => keyOf(k) === key && (k.contains || k.assertion) && scan.matches?.includes(task.id + ':' + i),
+            (k, i) =>
+              keyOf(k) === key && (k.contains || k.assertion) && scan.matches?.includes(task.id + ':' + i),
           )
         ) {
           task.status = 'retest';
@@ -191,6 +249,7 @@ export function record(s: State, scan: Scan) {
         status: 'open',
         conversation: [],
         sources: scan.sources,
+        evidence,
         detail: [old?.descriptions?.[facet], o.descriptions?.[facet]].filter(Boolean).join(' → '),
         classification:
           deployed && old?.facts[facet] === o.facts[facet]
@@ -217,7 +276,25 @@ export function record(s: State, scan: Scan) {
     }
   }
   for (const t of s.board) {
-    if (['closed', 'superseded', 'linked', 'defect'].includes(t.status)) continue;
+    if (['closed', 'superseded', 'linked'].includes(t.status)) continue;
+    if (t.status === 'defect') {
+      const change = s.changes.find((x) => x.id === t.change)!;
+      const matched = t.plan?.cases.some((_, i) => scan.matches?.includes(t.id + ':' + i));
+      if (
+        !t.pending &&
+        change.status === 'confirmed' &&
+        change.evidence === evidence &&
+        matched &&
+        t.plan?.cases.every((k) => !k.operation || s.config?.profiles?.[k.operation]?.permission === 'read')
+      ) {
+        t.status = 'retest';
+        t.attempt++;
+        t.approvals = {};
+        t.basis = snapshot(s, change);
+        t.history.push(message('assertion-retest', scan.id));
+      }
+      continue;
+    }
     const x = s.changes.find((x) => x.id === t.change)!;
     if (t.basis !== snapshot(s, x)) {
       if (t.status !== 'blocked') notify(s, t.id + ' dependent evidence changed. Reopen understanding.');
@@ -262,6 +339,7 @@ export type Reply = {
   priority?: number;
   ticket?: string;
   distinct?: boolean;
+  replaces?: number;
   depends?: string[];
 };
 export function respond(s: State, kind: string, r: Reply) {
@@ -287,16 +365,21 @@ export function respond(s: State, kind: string, r: Reply) {
   }
   if (kind === 'authorize-contact') {
     const notice = s.notices.find((n) => n.id === r.id && n.contact && n.state === 'queued');
-    if (!notice || policy(c).contact !== 'review' || r.revision !== hash([s.epoch, notice.channel, notice.text]))
+    if (
+      !notice ||
+      policy(c).contact !== 'review' ||
+      r.revision !== hash([s.epoch, notice.channel, notice.text])
+    )
       throw Error('Review recipient and content.');
     notice.approvedEpoch = s.epoch;
     return;
   }
   if (kind === 'delivery') {
     const notice = s.notices.find((n) => n.id === r.id);
-    if (!notice || notice.state !== 'uncertain') throw Error('Select an uncertain delivery.');
+    if (!notice || !['uncertain', 'accepted'].includes(notice.state))
+      throw Error('Select a dispatched or uncertain delivery.');
     notice.state = 'delivered';
-    notice.receipt = r.source;
+    notice.deliveryEvidence = r.source;
     return;
   }
   if (kind === 'ack') {
@@ -349,6 +432,7 @@ export function respond(s: State, kind: string, r: Reply) {
     if (old?.pending) throw Error('Reconcile pending operation first.');
     if (old) old.status = 'superseded';
     x.status = 'open';
+    delete x.requirements;
     delete x.revision;
     delete x.summary;
     delete x.decision;
@@ -374,7 +458,10 @@ export function respond(s: State, kind: string, r: Reply) {
         x.conversation.filter((m) => m.kind === 'question').length
     )
       throw Error('Ask the next question first.');
+    if (kind === 'correct' && r.replaces !== undefined) receipt.replaces = r.replaces;
     x.conversation.push(receipt);
+    effective(x);
+    delete x.requirements;
     delete x.summary;
     delete x.revision;
     if (x.conversation.filter((m) => m.kind === 'answer').length === 1 && kind === 'answer') {
@@ -393,11 +480,17 @@ export function respond(s: State, kind: string, r: Reply) {
   if (
     !['confirm', 'no-test'].includes(kind) ||
     !x.revision ||
+    !x.requirements ||
+    x.evidence !== evidenceKey(latest(s)!) ||
+    latest(s)!.gaps.some((g) => /^(source|context|map|board):/.test(g)) ||
     x.revision !== r.revision ||
     basis(s, x) !== x.revision ||
     !latest(s)?.observations.some((o) => keyOf(o) === x.key)
   )
     throw Error('Explicit QA confirmation of the current understanding is required.');
+  const currentMatches = matches([x.key, x.detail, ...x.requirements].join(' '), latest(s)!);
+  if (kind === 'confirm' && currentMatches.some((id) => !x.suggested?.includes(id)))
+    throw Error('New matching ticket. Refresh the summary before confirming.');
   if (kind === 'confirm' && r.ticket !== undefined && typeof r.ticket !== 'string')
     throw Error('Provide a verified ticket identity.');
   if (kind === 'confirm' && x.suggested?.length && !r.ticket && r.distinct !== true)
@@ -427,7 +520,8 @@ export function respond(s: State, kind: string, r: Reply) {
 export function clarify(s: State, id: string, question?: string) {
   active(s);
   const x = s.changes.find((x) => x.id === id && x.status === 'open');
-  if (!x || s.changes.find((item) => item.status === 'open') !== x) throw Error('Select the current open change.');
+  if (!x || s.changes.find((item) => item.status === 'open') !== x)
+    throw Error('Select the current open change.');
   const count = (kind: string) => x.conversation.filter((m) => m.kind === kind).length;
   if (count('answer') !== count('question')) throw Error('Wait for the outstanding answer.');
   if (question) {
@@ -444,19 +538,20 @@ export function clarify(s: State, id: string, question?: string) {
   if (unresolved.length) throw Error('Resolve remaining information: ' + unresolved[0]);
   if (s.config!.model && (x.modelRevision !== version(x) || x.missing?.length))
     throw Error('Resolve the outstanding reasoning review.');
-  x.suggested = matches([x.key, x.detail, ...x.conversation.map((m) => m.text)].join(' '), latest(s)!);
+  x.requirements = effective(x);
+  x.evidence = evidenceKey(latest(s)!);
+  x.suggested = [
+    ...new Set([
+      ...matches([x.key, x.detail, ...x.requirements].join(' '), latest(s)!),
+      ...(s.config?.model?.matchTickets === true ? (x.modelTickets ?? []) : []),
+    ]),
+  ];
   x.summary = [
     'Observed ' + x.classification + ': ' + (x.detail || x.facet),
-    'Intent: ' + (x.analysis ?? x.conversation.filter((m) => m.kind === 'answer')[0]?.text),
-    'Constraints and corrections: ' +
-      x.conversation
-        .filter((m) => ['answer', 'correct'].includes(m.kind))
-        .slice(1)
-        .map((m) => m.text)
-        .join('; '),
+    'Intent: ' + (x.analysis ?? x.requirements[0]),
+    ...x.requirements.map((answer, i) => 'Requirement ' + (i + 1) + ' - ' + answer),
     'Possible ticket matches: ' + (x.suggested?.join(', ') || 'none'),
     x.key + ' ' + x.facet + ' scan ' + x.scan + ' build ' + s.known[x.key]!.build,
-    ...x.conversation.map((m) => m.kind + ' — ' + m.text),
     ...x.sources,
   ].join('\n');
   x.revision = basis(s, x);

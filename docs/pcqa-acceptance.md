@@ -39,6 +39,23 @@ The evidence column distinguishes checks on controlled applications, simulated t
 | 31 | A | Map gaps, blocked paths, inaccessible roles, page and state limits, severity and coverage counters | Unavailable role and mapped route fixtures. Unobservable features need an independent inventory. |
 | 32 | G | Weighted risks, dependencies, historical failures, release urgency, capacity cost and QA override | Override tested. Calibrate weights for the adopting application. |
 
+## Second audit regression coverage
+
+The [PCQA regression suite](../automation/tests/pcqa-remediation.test.ts) exercises the following behaviors on disposable applications. Run the full suite with npm test. After building, run the compiled automation/tests/pcqa.test.js under .local/build with PCQA_TEST_BROWSER=1 and an installed Chromium. Browser tests are conditional in the default local command.
+
+| Phase | Requirements revisited | Evidence to review |
+| --- | --- | --- |
+| I | 1, 10, 11, 12, 14, 15, 17, 24 | Repeated corrections discard superseded limits. Context changes invalidate pending and confirmed work. |
+| J | 15, 24, 29 | HTTP cannot prove display. Hidden text fails in Chromium and the corrected UI passes on a separate attempt. |
+| K | 16, 27, 28, 30 | Deny strategy, cases or data before planning. Suppress unauthorized discovery requests and report the gap. |
+| L | 2, 3, 4, 8, 9, 31 | Explore scripted navigation, report unknown controls, reconcile inventory and retain missing observations. |
+| M | 11, 12, 13, 14 | Restore the pending question after deferral and a further inspection. |
+| N | 17, 22, 23, 24, 29 | Distinguish expired verification, failed attempts, retests and explicit no-test decisions. |
+| O | 19, 20, 21, 32 | Match related titles, distinguish acceptance from delivery, reconcile interrupted dispatch, resume a bounded worker. |
+| P | 5, 6, 7, 18, 25, 26 and cross-cutting checks | Run existing schedule, worker, clean-state, independent board and pipeline tests alongside the new regression scenarios. |
+
+These are controlled checks. The observed inventory bounds coverage. Unmapped business rules need explicit sources and journeys. Title matching produces candidates for QA review. It cannot establish semantic identity for every ticket.
+
 ## Before operational sign-off
 
 Use a disposable test deployment, dedicated accounts and controlled notification recipients. Verify measured versus expected coverage, denied operations, role isolation, actor authentication, duplicate handling, restart recovery, cost and rate limits. Run a real model conversation with deliberate contradictions. Confirm the planner stays idle until the correct QA decision. Exercise a deployment during execution and independently verify destination receipts and cleanup. Keep release authorization separate from internal task closure.

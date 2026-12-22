@@ -9,6 +9,7 @@ import { requireText } from '../shared/store.js';
 import {
   hash,
   actions,
+  outstanding,
   active,
   edit,
   latest,
@@ -78,10 +79,7 @@ export function status(s: State) {
       blocked: t.blocked,
       pending: t.pending,
     })),
-    currentQuestion:
-      s.changes.find((x) => x.status === 'open')?.conversation.at(-1)?.kind === 'question'
-        ? s.changes.find((x) => x.status === 'open')?.conversation.at(-1)?.text
-        : undefined,
+    currentQuestion: outstanding(s.changes.find((x) => x.status === 'open'))?.text,
     unread: s.notices.filter((n) => !n.acknowledged).length,
   };
 }
@@ -118,6 +116,10 @@ async function reviewIntent(root: string, guard: () => void) {
   });
 }
 async function deliver(root: string, guard: () => void) {
+  // The run lease excludes other senders. An interrupted dispatch must be reconciled, never replayed.
+  edit(root, (s) => {
+    for (const n of s.notices) if (n.state === 'sending') n.state = 'uncertain';
+  });
   for (const item of read(root).notices.filter((n) => n.state === 'queued')) {
     guard();
     const c = active(read(root));
@@ -140,7 +142,7 @@ async function deliver(root: string, guard: () => void) {
       edit(root, (s) => {
         const n = s.notices.find((n) => n.id === item.id)!;
         n.receipt = response.reference;
-        n.state = 'delivered';
+        n.state = dest?.kind === 'assistant' ? 'delivered' : 'accepted';
       });
     } catch {
       edit(root, (s) => {
@@ -190,7 +192,8 @@ export async function run(root: string, trigger = 'manual', eventId?: string, un
     const scan = await collect(root, read(root), trigger, guard);
     edit(root, (s) => {
       guard();
-      if (eventId && (trigger === 'deployment' || trigger === 'build')) s.deployment = hash([trigger, eventId]);
+      if (eventId && (trigger === 'deployment' || trigger === 'build'))
+        s.deployment = hash([trigger, eventId]);
       scan.deployment = s.deployment;
       record(s, scan);
 
@@ -306,7 +309,12 @@ export async function worker(root: string, once = false) {
   } while (!once);
   return status(read(root));
 }
-export async function command(root: string, action: string, input: () => unknown, options: Map<string, string>) {
+export async function command(
+  root: string,
+  action: string,
+  input: () => unknown,
+  options: Map<string, string>,
+) {
   const id = options.get('id') ?? '';
   const s = read(root);
   switch (action) {
@@ -323,8 +331,11 @@ export async function command(root: string, action: string, input: () => unknown
     case 'history': {
       const result = history(s, options.get('since'));
       const query = (options.get('request') ?? '').toLowerCase();
+      if (/expired/.test(query)) return result.inventory.filter((o) => o.expired.length);
+      if (/awaiting retest/.test(query)) return result.inventory.filter((o) => o.awaitingRetest.length);
       if (/never (verified|tested)/.test(query)) return result.inventory.filter((o) => o.neverVerified);
-      if (/contradict|failing|defect/.test(query)) return result.inventory.filter((o) => o.contradictions.length);
+      if (/contradict|failing|defect/.test(query))
+        return result.inventory.filter((o) => o.contradictions.length);
       if (/reintroduced|removed/.test(query))
         return result.changes.filter((x) => x.kind && query.includes(x.kind));
       if (/unverified|not tested|untested/.test(query)) return result.unverified;
@@ -344,7 +355,7 @@ export async function command(root: string, action: string, input: () => unknown
       return edit(root, (s) => {
         const config = active(s),
           x = s.changes.find((x) => x.status === 'open');
-        const question = x?.conversation.at(-1);
+        const question = outstanding(x);
         if (
           !x ||
           x.id !== id ||
@@ -416,7 +427,7 @@ export async function command(root: string, action: string, input: () => unknown
         return {
           understanding: x.summary,
           revision: x.revision,
-          question: x.revision ? 'Confirm this understanding?' : x.conversation.at(-1)?.text,
+          question: x.revision ? 'Confirm this understanding?' : outstanding(x)?.text,
         };
       }
       return edit(root, (s) => clarify(s, id));
@@ -477,12 +488,7 @@ export async function command(root: string, action: string, input: () => unknown
         respond(s, action, reply);
         const current = s.changes.find((x) => x.status === 'open');
         if (before !== current && current)
-          notify(
-            s,
-            current.id +
-              ' ' +
-              (current.conversation.filter((m) => m.kind === 'question').at(-1)?.text ?? 'Resume clarification.'),
-          );
+          notify(s, current.id + ' ' + (outstanding(current)?.text ?? 'Resume clarification.'));
         return status(s);
       });
       if (['answer', 'correct'].includes(action)) {

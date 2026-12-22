@@ -37,7 +37,7 @@ export type Config = {
   flow?: { path: string; bindings: Record<string, string[]> };
   context?: string[];
   boardSource?: boolean;
-  model?: { url: string; name: string };
+  model?: { url: string; name: string; matchTickets?: boolean };
   stakeholders?: string[];
   evidenceText?: boolean;
   risks?: Record<string, { criticality: number; users: number; urgency: number; effort: number }>;
@@ -59,6 +59,7 @@ export type Config = {
     operation: string;
     permission: 'read' | 'reversible' | 'test-data' | 'simulation' | 'cleanup';
   }[];
+  checksPerRun?: number;
   maxPages?: number;
   slowMs?: number;
   buildHeader?: string;
@@ -82,6 +83,16 @@ export function policy(config: Config) {
       return [action, config.overrides?.[action] ?? (level >= threshold ? 'auto' : 'review')];
     }),
   );
+}
+export function operationActions(permission: string): Action[] {
+  const required: Action[] = permission === 'read' ? [] : ['write'];
+  if (permission === 'test-data') required.push('data');
+  if (permission === 'accounts' || permission === 'cleanup') required.push(permission);
+  return required;
+}
+export function outstanding(x?: Change) {
+  const last = x?.conversation.filter((m) => m.kind === 'question' || m.kind === 'answer').at(-1);
+  return last?.kind === 'question' ? last : undefined;
 }
 export function allowed(c: Config, route: string) {
   const url = new URL(route, c.origin);
@@ -142,7 +153,14 @@ export function validate(c: Config) {
   }
   for (const prefix of c.linksUnder ?? [])
     if (!allowed(c, prefix) || !prefix.endsWith('/')) throw Error('Use an authorized directory prefix.');
-  for (const n of [c.summaryMinutes, c.maxStates, c.schedule?.minutes, c.maxPages, c.slowMs, c.reminderMinutes])
+  for (const n of [
+    c.summaryMinutes,
+    c.maxStates,
+    c.schedule?.minutes,
+    c.maxPages,
+    c.slowMs,
+    c.reminderMinutes,
+  ])
     if (n !== undefined && (!Number.isSafeInteger(n) || n < 1)) throw Error('Use positive integer limits.');
   if (c.schedule?.slots?.some((s) => !/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) ([01]\d|2[0-3]):[0-5]\d$/.test(s)))
     throw Error('Use Mon 09:30 format.');
@@ -172,6 +190,8 @@ export function validate(c: Config) {
     }
   if (c.operations?.includes('submit') && !c.defectDestination && !c.adapterHash)
     throw Error('Bind defect submission to a destination.');
+  if (c.checksPerRun !== undefined && (!Number.isSafeInteger(c.checksPerRun) || c.checksPerRun < 1))
+    throw Error('Invalid execution capacity.');
   validateProfiles(c);
   if (new Set(c.watches?.map((w) => w.type)).size !== (c.watches?.length ?? 0))
     throw Error('Use a distinct signal per event type.');
@@ -209,6 +229,7 @@ export type Scan = {
   sources: string[];
   known: number;
   matches?: string[];
+  receipts?: string[];
   tickets?: { id: string; title: string }[];
   scope?: string;
   map?: string;
@@ -219,7 +240,14 @@ export type Scan = {
   deployment?: string;
   severity?: 'critical' | 'warning' | 'clear';
 };
-export type Message = { at: string; kind: string; text: string; actor?: string; source?: string };
+export type Message = {
+  at: string;
+  kind: string;
+  text: string;
+  replaces?: number;
+  actor?: string;
+  source?: string;
+};
 export type Change = {
   id: string;
   key: string;
@@ -230,6 +258,9 @@ export type Change = {
   build: string;
   status: 'open' | 'deferred' | 'confirmed' | 'superseded' | 'dismissed';
   conversation: Message[];
+  priorReviews?: { scan: string; summary?: string; revision?: string; conversation: Message[] }[];
+  requirements?: string[];
+  evidence?: string;
   summary?: string;
   revision?: string;
   decision?: Message;
@@ -240,6 +271,8 @@ export type Change = {
   analysis?: string;
   missing?: string[];
   modelRevision?: string;
+  modelTickets?: string[];
+  ticketSnapshot?: string;
   classification?: string;
 };
 export type Check = {
@@ -249,7 +282,11 @@ export type Check = {
   contains?: string;
   operation?: string;
   regression?: boolean;
-  assertion?: { kind: 'status' | 'json' | 'absent' | 'text' | 'visible'; path?: string; value: string };
+  assertion?: {
+    kind: 'status' | 'json' | 'absent' | 'rendered' | 'enabled' | 'text' | 'visible';
+    path?: string;
+    value: string;
+  };
   technique?: string;
   data?: Record<string, string>;
 };
@@ -276,14 +313,22 @@ export type Task = {
   verified?: { build: string; at: string; basis: string; scan: string };
   synced?: number;
 };
-export type Result = { at: string; attempt: number; index: number; actual: string; passed: boolean; scan: string };
+export type Result = {
+  at: string;
+  attempt: number;
+  index: number;
+  actual: string;
+  passed: boolean;
+  scan: string;
+};
 export type Notice = {
   id: string;
   at: string;
   text: string;
   channel: string;
-  state: 'queued' | 'sending' | 'delivered' | 'uncertain';
+  state: 'queued' | 'sending' | 'accepted' | 'delivered' | 'uncertain';
   receipt?: string;
+  deliveryEvidence?: string;
   acknowledged?: Message;
   contact?: boolean;
   approvedEpoch?: number;

@@ -18,7 +18,7 @@ async function fixture(t: TestContext, browser = false) {
   const pages: Record<string, string> = {
     '/': '<a href="/app/help">Help</a><h1>Welcome</h1>',
     '/app/help': '<p>Help</p>',
-    '/staff': '<button>Review</button>',
+    '/staff': '<button aria-controls="panel">Review</button><div id="panel"></div>',
   };
   const server = createServer((req, res) => {
     const page = pages[req.url!];
@@ -66,7 +66,9 @@ async function confirm(f: Awaited<ReturnType<typeof fixture>>, id = 'CHG-1') {
   await f.review('answer', id, 'Welcome back should appear');
   await f.review('answer', id, 'All members');
   await f.invoke('summary', {}, id);
-  await f.review('confirm', id, 'Correct', { revision: read(f.root).changes.find((x) => x.id === id)!.revision });
+  await f.review('confirm', id, 'Correct', {
+    revision: read(f.root).changes.find((x) => x.id === id)!.revision,
+  });
 }
 
 test('PCQA is inert by default, requires scoped configuration and retains all four presets', () => {
@@ -188,7 +190,7 @@ test('configured host performs planning, sources, delivery, regression, submissi
   const first = read(root);
   assert.equal(first.board[0]!.status, 'defect');
   assert.equal(first.board[0]!.ticket, 'submit-receipt');
-  assert(first.notices.some((n) => n.receipt === 'notify-receipt'));
+  assert(first.notices.some((n) => n.receipt === 'notify-receipt' && n.state === 'accepted'));
   pages['/'] = pages['/']!.replace('Hello', 'Welcome back');
   await run(root);
   const last = read(root);
@@ -226,7 +228,7 @@ test('built-in confirmed requirement design and deployment invalidation', async 
   };
   change('Hello');
   await run(f.root);
-  await f.review('answer', 'CHG-1', 'Must show "Hello"');
+  await f.review('answer', 'CHG-1', 'Must contain "Hello"');
   await f.review('answer', 'CHG-1', 'No exceptions');
   await f.invoke('summary', {}, 'CHG-1');
   const revision = read(f.root).changes[0]!.revision;

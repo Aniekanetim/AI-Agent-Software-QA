@@ -35,22 +35,40 @@ async function reason(c: Config, instruction: string, evidence: unknown) {
   return result;
 }
 
+// Keep the transcript immutable. A correction replaces one answer, never appends a competing rule.
+export function effective(x: Change) {
+  const values: string[] = [];
+  for (const m of x.conversation) {
+    if (m.kind === 'answer') values.push(m.text);
+    if (m.kind === 'correct') {
+      const text = m.text.replace(/^correction:\s*/i, '');
+      const match = /^(\w+) accepts integers /i.exec(text);
+      const target = values.findIndex((v) =>
+        match
+          ? v.toLowerCase().startsWith(match[0]!.toLowerCase())
+          : /^(?:the (?:page|screen) )?(must|should) (show|display|contain) "/i.test(text) &&
+            /^(?:the (?:page|screen) )?(must|should) (show|display|contain) "/i.test(v),
+      );
+      const index = m.replaces === undefined ? (target < 0 ? values.length - 1 : target) : m.replaces - 1;
+      if (!Number.isInteger(index) || index < 0 || index >= values.length)
+        throw Error('Select an existing answer number.');
+      requireText(text);
+      values[index] = text;
+    }
+  }
+  return values;
+}
 export const version = (x: Change) => hash([x.scan, x.conversation, x.sources]);
 export function gaps(x: Change) {
-  const answers = x.conversation
-    .filter((m) => ['answer', 'correct'].includes(m.kind))
-    .map((m) => m.text)
-    .join(' ');
+  const answers = effective(x).join(' ');
   const questions: string[] = [];
-  if (
-    /\b(unsure|unknown|not sure|tbd|don't know)\b/i.test(answers) &&
-    !x.conversation.some((m) => m.kind === 'correct')
-  )
+  if (/\b(unsure|unknown|not sure|tbd|don't know)\b/i.test(answers))
     questions.push('Which requirement resolves the outstanding uncertainty?');
   if (/withdraw|transfer|payment|refund|loan|deposit/i.test(answers)) {
     if (!/eligible|verified|all users|role|customer|permission/i.test(answers))
       questions.push('Who is eligible to perform this transaction?');
-    if (!/limit|minimum|maximum|between|unlimited/i.test(answers)) questions.push('Which amount limits apply?');
+    if (!/limit|minimum|maximum|between|unlimited/i.test(answers))
+      questions.push('Which amount limits apply?');
     if (!/fee|charge|cost/i.test(answers)) questions.push('How are fees determined?');
     if (!/fail|error|reject|insufficient|decline/i.test(answers))
       questions.push('What should happen when a transaction cannot be completed?');
@@ -68,14 +86,19 @@ export async function understand(s: State, x: Change) {
   const scan = latest(s)!;
   const result = await reason(
     s.config!,
-    'Explain the change. Do not analyze impact, design scenarios, draft tests or plan regression. Reconcile available sources and corrections. Assess objective, actors, acceptance criteria, limits, exceptions, permissions, dependencies, side effects, conflicts and error flows where relevant. Return only {summary:string, missing:string[]} with each missing item phrased as one concise question. Ask nothing already answered.',
+    'Explain the change. Do not analyze impact, design scenarios, draft tests or plan regression. Reconcile available sources and corrections. Assess objective, actors, acceptance criteria, limits, exceptions, permissions, dependencies, side effects, conflicts and error flows where relevant. Return only {summary:string, missing:string[]} with each missing item phrased as one concise question. Ask nothing already answered.' +
+      (s.config!.model?.matchTickets === true
+        ? ' Also return ticketIds, an array of candidate IDs from supplied tickets describing the same work, even if phrased differently. Do not decide whether to link them.'
+        : ''),
     {
       key: x.key,
       detail: x.detail,
       observation: x.facet,
-      history: x.conversation,
+      questions: x.conversation.filter((m) => m.kind === 'question').map((m) => m.text),
+      answers: effective(x),
       sources: x.sources,
       context: scan.inputs,
+      tickets: s.config!.model?.matchTickets === true ? scan.tickets : undefined,
     },
   );
   requireText(result.summary);
@@ -84,7 +107,16 @@ export async function understand(s: State, x: Change) {
     result.missing.some((q: unknown) => typeof q !== 'string' || !/^[^?]+\?$/.test(q))
   )
     throw Error('Invalid clarification response.');
-  return { analysis: result.summary as string, missing: result.missing as string[], modelRevision: version(x) };
+  return {
+    modelTickets:
+      s.config!.model?.matchTickets === true && Array.isArray(result.ticketIds)
+        ? (scan.tickets ?? []).filter((t) => result.ticketIds.includes(t.id)).map((t) => t.id)
+        : [],
+    ticketSnapshot: hash(scan.tickets),
+    analysis: result.summary as string,
+    missing: result.missing as string[],
+    modelRevision: version(x),
+  };
 }
 export async function propose(s: State, x: Change): Promise<Plan> {
   if (x.status !== 'confirmed' || x.decision?.kind !== 'confirm') throw Error('Confirm understanding first.');
@@ -92,14 +124,15 @@ export async function propose(s: State, x: Change): Promise<Plan> {
     keys = [x.key, ...related(s, x.key)];
   const result = await reason(
     c,
-    'Analyze direct and indirect impact. Use risk-based regression, boundary values, equivalence partitions, negative, permission, decision table and state transitions wherever applicable. Return {impact:string,strategy:string,cases:[{role,route,expected,technique,regression,operation?,data?,assertion:{kind:"status"|"json"|"text"|"absent"|"visible",value:string,path?:string}}]}. Use observed target keys. Only listed operations and synthetic test fields. JSON expected values are JSON-encoded strings. All dependent routes must have regression checks. Never weaken expectations to match current defects. If an oracle is missing return {blocked:string}.',
+    'Analyze direct and indirect impact. Use risk-based regression, boundary values, equivalence partitions, negative, permission, decision table and state transitions wherever applicable. Return {impact:string,strategy:string,cases:[{role,route,expected,technique,regression,operation?,data?,assertion:{kind:"status"|"json"|"text"|"absent"|"visible"|"enabled"|"rendered",value:string,path?:string}}]}. Use rendered for displayed text, visible and enabled for browser selectors, text only for content. Use observed target keys. Only listed operations and synthetic test fields. JSON expected values are JSON-encoded strings. All dependent routes must have regression checks. Never weaken expectations to match current defects. If an oracle is missing return {blocked:string}.',
     {
       keys,
-      intent: x.summary,
+      intent: x.requirements,
+      confirmedSummary: x.summary,
       operations: Object.entries(c.profiles ?? {})
         .filter(([name, p]) => keys.includes(keyOf(p)) && c.operations?.includes(name))
         .map(([name, p]) => ({ name, key: keyOf(p), fields: p.fields, permission: p.permission })),
-      evidence: latest(s)?.inputs,
+      evidence: s.runs.find((r) => r.id === x.scan)?.inputs,
       previous: s.board
         .filter((t) => t.status === 'closed')
         .flatMap((t) => t.plan?.cases.filter((k) => keys.includes(keyOf(k))) ?? [])
@@ -116,7 +149,8 @@ export async function diagnose(s: State, taskId: string) {
   const evidence = failures.map((r) => ({ case: t.plan!.cases[r.index], actual: r.actual, scan: r.scan }));
   const observations = failures
     .map(
-      (r) => 'Case ' + (r.index + 1) + ' expected ' + t.plan!.cases[r.index]!.expected + ', observed ' + r.actual,
+      (r) =>
+        'Case ' + (r.index + 1) + ' expected ' + t.plan!.cases[r.index]!.expected + ', observed ' + r.actual,
     )
     .join('\n');
   if (!s.config?.model)
@@ -140,12 +174,12 @@ export async function diagnose(s: State, taskId: string) {
 // An explicit QA numerical contract allows deterministic boundary and partition checks without a model.
 export function boundaryPlan(s: State, x: Change): Plan | undefined {
   if (x.status !== 'confirmed' || x.decision?.kind !== 'confirm') return;
-  const rule = x.conversation
-    .filter((m) => ['answer', 'correct'].includes(m.kind))
-    .map((m) => m.text)
-    .join(' ')
+  const answers = x.requirements;
+  if (!answers || answers.length !== 2 || !/^(none|no exceptions)[.!]?$/i.test(answers[1]!.trim())) return;
+  const rule = answers[0]!
+    .trim()
     .match(
-      /\b([a-zA-Z]\w*) accepts integers (\d+) to (\d+) inclusive, valid HTTP (\d{3}), invalid HTTP (\d{3})\b/i,
+      /^([a-zA-Z]\w*) accepts integers (\d+) to (\d+) inclusive, valid HTTP (\d{3}), invalid HTTP (\d{3})[.]?$/i,
     );
   if (!rule || related(s, x.key).length) return;
   const [, field, lo, hi, valid, invalid] = rule;

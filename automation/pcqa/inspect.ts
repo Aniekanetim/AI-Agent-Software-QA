@@ -1,5 +1,5 @@
 import { inventory, clean } from './knowledge.js';
-import { assertion, expand, perform, type Profile } from './journey.js';
+import { assertion, expand, rendered, perform, type Profile } from './journey.js';
 import { gather } from './integrations.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -10,6 +10,7 @@ import { assertNonsecret, digest, privatePath, requireText } from '../shared/sto
 import {
   allowed,
   policy,
+  operationActions,
   edit,
   keyOf,
   now,
@@ -56,6 +57,9 @@ function htmlFacts(html: string, descriptions?: Record<string, string>) {
           [
             'type',
             'disabled',
+            'hidden',
+            'aria-hidden',
+            'inert',
             'required',
             'role',
             'aria-label',
@@ -137,6 +141,7 @@ export async function observe(
     started = Date.now();
   const descriptions: Record<string, string> = {},
     gaps: string[] = [];
+  let displayed: string | undefined;
   let exploration: Awaited<ReturnType<typeof expand>> | undefined;
   let status: number,
     body: string,
@@ -147,19 +152,32 @@ export async function observe(
     const page = await context.newPage();
     try {
       page.setDefaultTimeout(15000);
+      page.on('requestfailed', (req) => {
+        if (['fetch', 'xhr', 'script', 'document'].includes(req.resourceType())) gaps.push('resource');
+      });
       const response = await page.goto(url, { waitUntil: 'load' });
       if (!response || page.url() !== url) throw Error('Unexpected navigation.');
       status = response.status();
       build = response.headers()[c.buildHeader ?? 'x-build-id'] ?? '';
       type = response.headers()['content-type'] ?? '';
-      if (role.marker && status !== 404) await page.locator(role.marker).first().waitFor({ state: 'visible' });
+      if (role.marker && status !== 404)
+        await page.locator(role.marker).first().waitFor({ state: 'visible' });
       for (const selector of c.hide ?? [])
         await page.locator(selector).evaluateAll((nodes) => nodes.forEach((n) => n.remove()));
       body = type.includes('json') ? await response.text() : await page.content();
       if (!type.includes('json'))
         visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true }));
+      if (type.includes('html') && status < 400) displayed = await rendered(page);
       if (c.explore !== false && type.includes('html') && status < 400) {
-        exploration = await expand(page, url, c.maxStates ?? 30, guard);
+        const mapped = (c.discovery ?? [])
+          .filter((d) => d.role === role.id && d.route === route)
+          .flatMap(
+            (d) =>
+              c.profiles?.[d.operation]?.steps
+                ?.filter((step) => step.action !== 'wait')
+                .map((step) => step.selector) ?? [],
+          );
+        exploration = await expand(page, url, c.maxStates ?? 30, guard, mapped);
         if (exploration.incomplete) gaps.push('interactive');
       }
     } finally {
@@ -171,6 +189,12 @@ export async function observe(
     build = response.headers.get(c.buildHeader ?? 'x-build-id') ?? '';
     type = response.headers.get('content-type') ?? '';
     body = await response.text();
+    if (
+      type.includes('html') &&
+      c.explore !== false &&
+      /<(script|iframe|canvas|form)\b|\son(click|change)\s*=/i.test(body)
+    )
+      gaps.push('requires-browser');
     if (role.marker && !body.includes(role.marker)) throw Error('Role marker missing.');
   }
   if (status !== 404 && (status < 200 || status >= 300)) throw Error('Inspection unavailable.');
@@ -223,6 +247,15 @@ export async function observe(
   const text: string[] = [];
   function visible(n: DefaultTreeAdapterMap['node']) {
     if ('tagName' in n && ['script', 'style', 'head', 'template', 'noscript'].includes(n.tagName)) return;
+    if (
+      'tagName' in n &&
+      n.attrs.some(
+        (a) =>
+          a.name === 'hidden' ||
+          (a.name === 'style' && /(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(a.value)),
+      )
+    )
+      return;
     if ('value' in n) text.push(n.value);
     if ('childNodes' in n) n.childNodes.forEach(visible);
   }
@@ -230,6 +263,7 @@ export async function observe(
   return {
     observation,
     gaps: [...new Set(gaps)],
+    displayed,
     body: type.includes('html') ? text.join(' ').replace(/\s+/g, ' ') : body,
   };
 }
@@ -259,7 +293,15 @@ export async function journey(
 }
 export async function collect(root: string, state: State, trigger: string, guard: () => void): Promise<Scan> {
   const c = state.config!;
-  const scan: Scan = { id: randomUUID(), at: now(), trigger, observations: [], gaps: [], sources: [], known: 0 };
+  const scan: Scan = {
+    id: randomUUID(),
+    at: now(),
+    trigger,
+    observations: [],
+    gaps: [],
+    sources: [],
+    known: 0,
+  };
   await inventory(root, c, scan);
   guard();
   for (const role of c.roles) {
@@ -284,7 +326,7 @@ export async function collect(root: string, state: State, trigger: string, guard
           break;
         }
         try {
-          const { observation: o, body, gaps } = await observe(c, role, route, context, guard);
+          const { observation: o, body, gaps, displayed } = await observe(c, role, route, context, guard);
           for (const gap of gaps) scan.gaps.push(keyOf(o) + '#' + gap);
           // Only a previously confirmed, failed assertion can identify a fix candidate.
           for (const task of state.board.filter((t) => t.status === 'defect')) {
@@ -293,7 +335,8 @@ export async function collect(root: string, state: State, trigger: string, guard
                 keyOf(k) === keyOf(o) &&
                 (k.contains || k.assertion) &&
                 !k.operation &&
-                assertion(k, Number(o.facts.status), body) &&
+                (k.assertion?.kind !== 'rendered' || displayed !== undefined) &&
+                assertion(k, Number(o.facts.status), body, false, displayed) &&
                 task.results.some((r) => r.attempt === task.attempt && r.index === i && !r.passed)
               )
                 (scan.matches ??= []).push(task.id + ':' + i);
@@ -322,10 +365,7 @@ export async function collect(root: string, state: State, trigger: string, guard
       continue;
     }
     const key = scan.id + ':' + operation;
-    if (
-      item.permission !== 'read' &&
-      (policy(c).write !== 'auto' || (item.permission === 'cleanup' && policy(c).cleanup !== 'auto'))
-    ) {
+    if (operationActions(item.permission).some((action) => policy(c)[action] !== 'auto')) {
       scan.gaps.push(operation);
       continue;
     }
@@ -356,7 +396,8 @@ export async function collect(root: string, state: State, trigger: string, guard
       requireText(result.reference);
       requireText(result.fingerprint);
       observation.facts['workflow:' + item.operation] = digest(result.fingerprint);
-      scan.sources.push(result.reference);
+      // Workflow receipts belong to route observations, not the global requirement revision.
+      (scan.receipts ??= []).push(result.reference);
       if (item.permission !== 'read')
         edit(root, (s) => {
           delete s.inspections![operation];
@@ -376,6 +417,17 @@ export async function collect(root: string, state: State, trigger: string, guard
     }
   }
   await gather(c, scan, guard);
+  // Count newly discovered links as part of the expected inventory, even when a ceiling stops traversal.
+  scan.expected = [
+    ...new Set([
+      ...(scan.expected ?? []),
+      ...Object.keys(state.known),
+      ...scan.observations.flatMap((o) => [keyOf(o), ...o.links.map((link) => o.role + ':' + link)]),
+    ]),
+  ];
+  for (const target of scan.expected)
+    if (!scan.observations.some((o) => keyOf(o) === target) && !scan.gaps.includes(target))
+      scan.gaps.push(target);
   scan.severity = scan.gaps.length
     ? scan.gaps.some((g) => !g.startsWith('source:'))
       ? 'critical'
