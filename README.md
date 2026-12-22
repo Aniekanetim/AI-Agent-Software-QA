@@ -2,7 +2,9 @@
 
 A portable workflow for an AI QA agent to join a project, build product understanding and perform assigned QA work with human review. Guided onboarding prepares context, tools and access. Product Discovery learns how an application behaves. QA evaluates assigned work against an agreed test basis, investigates findings and proposes readiness. Humans maintain the product baseline and own scoped decisions; developers fix or refute reported defects.
 
-**Package version:** 1.18.0 — updated 10 December 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
+**Package version:** 2.0.0 — updated 20 December 2026. **Project state:** unconfigured. **Live tickets/discovery requests:** none. **Product schedules/PR regression/notifications:** not activated. Start with [SETUP.md](SETUP.md) and [guided onboarding](Onboarding/README.md).
+
+**[Proactive Continuous QA](automation/pcqa/README.md)** inspects a configured test environment on a schedule or deployment event. QA clarifies each change and confirms the intended behavior before design or regression planning. Monitoring starts disabled. Enabling it selects Level 4 by default, within the configured permissions. Release decisions stay with QA.
 
 **Project image** — [Back up and recover the project](automation/image/README.md) using encrypted snapshots in a private GitHub repository. Store the recovery key separately.
 
