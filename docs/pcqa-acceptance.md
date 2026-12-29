@@ -86,6 +86,21 @@ The [acceptance scenarios](../automation/tests/pcqa-acceptance.test.ts) use disp
 
 Run npm test for repository checks. With Chromium configured, set PCQA_TEST_BROWSER=1 and run node .local/build/automation/tests/pcqa.test.js for browser-enabled coverage. The controlled checks do not establish exhaustive discovery of an arbitrary product, universal natural-language understanding or live provider delivery.
 
+## Fifth audit remediation
+
+The [executable acceptance cases](../automation/tests/pcqa-acceptance.test.ts) cover the following failure paths. Run the browser cases as well as the default suite. The 32-row matrix above remains the release checklist.
+
+| Phase | Requirements | Evidence to check |
+| --- | --- | --- |
+| AE | 11, 12, 13 | Conflicting statuses prevent confirmation. A conditional rule supports stakeholder contact, ordinary answers and binding to the approved state profile. |
+| AF | 14, 15, 24, 29 | A POST and unrelated GET cannot jointly pass one response contract. Retesting observes the original changed element. |
+| AG | 4, 15, 24 | The selected Save response reports HTTP 500 even when the document and banner imply success. Monitoring masks leave prohibited text available for verification. |
+| AH | 16, 28, 30 | Replay denial holds duplicate cases, repeated discovery writes and duplicate submissions within a browser action. Explicitly permitted repeatable discovery can continue. |
+| AI | 1, 2, 3, 31 | Source-only changes enter QA triage. Field length changes, lost permissions and delegated controls beside a recognized control are observable. |
+| AJ | 4, 8, 17, 30 | Conflicting operation builds block the baseline. Wrong-role evidence holds a write for reconciliation. Inaccessible routes cannot run discovery writes. |
+| AK | 19, 22, 29 | Unknown tickets and longer references cannot absorb a task. Executed failures differ from routes with no test history. A real component fix can still close the task. |
+| AL | 1–32 | Run type checking, the complete repository suite, Chromium scenarios and the Windows and Ubuntu package checks. Verify configured provider delivery and actual worker access separately. |
+
 ## Before operational sign-off
 
 Use a disposable test deployment, dedicated accounts and controlled notification recipients. Verify measured versus expected coverage, denied operations, role isolation, actor authentication, duplicate handling, restart recovery, cost and rate limits. Run a real model conversation with deliberate contradictions. Confirm the planner stays idle until the correct QA decision. Exercise a deployment during execution and independently verify destination receipts and cleanup. Keep release authorization separate from internal task closure.

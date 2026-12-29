@@ -20,6 +20,7 @@ async function app(t: TestContext, options: Partial<Config> = {}, initial = '<p>
     version: 'one',
     posts: 0,
     reviews: 0,
+    getStatus: 200,
     postStatus: 200,
     postBody: '',
     postBuild: '',
@@ -39,6 +40,7 @@ async function app(t: TestContext, options: Partial<Config> = {}, initial = '<p>
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
     }
+    if (req.method === 'GET') res.statusCode = fixture.getStatus;
     if (req.method === 'POST') {
       fixture.posts++;
       res.statusCode = fixture.postStatus;
@@ -182,7 +184,8 @@ test('U: a successful data creation is never silently repeated on a presentation
     profiles: { create: { ...target, permission: 'test-data', method: 'POST', body: { item: 'sample' } } },
   });
   await f.change('<p>Wrong</p>');
-  await f.confirm('Must return HTTP 200 and must contain Approved');
+  // The approved label is a separate page check after creation.
+  await f.confirm('Must contain Approved');
   await f.plan(
     { ...target, operation: 'create', expected: 'Created', assertion: { kind: 'status', value: '200' } },
     check('Approved'),
@@ -430,4 +433,284 @@ test('AD: operation changes expire verified evidence without erasing history', a
   });
   assert.equal((await history()).inventory[0]!.verification[0]!.current, false);
   assert.equal((await f.task()).results.length, 1);
+});
+
+test('AE: conflicting statuses block consent until individually corrected', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.reply('answer', 'Must return HTTP 201');
+  await f.reply('answer', 'Must return HTTP 400');
+  const change = (await f.report()).changes[0]!;
+  assert.equal(change.revision, undefined);
+  assert.match(change.conversation.at(-1)!.text, /Conflicting HTTP/);
+  await f.reply('correct', 'No exceptions', { replaces: 2 });
+  assert.ok((await f.report()).changes[0]!.revision);
+});
+test('AE: conditional intent is a real question, and its answer binds an authorized state', async (t) => {
+  const f = await app(t, {
+    stakeholders: ['team'],
+    destinations: { team: { kind: 'assistant' } },
+    operations: ['expired'],
+    profiles: { expired: { ...target, method: 'GET', permission: 'read' } },
+  });
+  await f.change();
+  await f.reply('answer', 'Guests must never see Approved after expiry');
+  await f.reply('answer', 'No exceptions');
+  await assert.rejects(
+    f.reply('confirm', 'OK', { revision: (await f.report()).changes[0]!.revision }),
+    /answer 1/,
+  );
+  assert.equal((await f.report()).board.length, 0);
+  await f.invoke('contact', { channel: 'team' }, 'CHG-1');
+  await f.reply('answer', 'Using expired, Must not contain Approved');
+  const x = (await f.report()).changes[0]!;
+  assert.equal(x.criteria![0]!.operation, 'expired');
+  assert.equal((await f.report()).notices.find((n) => n.contact)?.state, 'cancelled');
+  await f.reply('confirm', 'OK', { revision: x.revision });
+  await assert.rejects(
+    f.plan({ ...target, expected: 'Absent', assertion: { kind: 'absent', value: 'Approved' } }),
+    /criterion/,
+  );
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+});
+const created: Check = { ...create, assertion: { kind: 'status', value: '201' } };
+test('AF: a POST and unrelated GET cannot satisfy a compound response', async (t) => {
+  const f = await app(t, operationConfig);
+  await f.change();
+  f.fixture.postStatus = 201;
+  f.fixture.postBody = 'Rejected';
+  await f.confirm('Must return HTTP 201; Must contain Approved');
+  await assert.rejects(f.plan(created, check('Approved')), /criterion/);
+  assert.equal(f.fixture.posts, 0);
+  await f.plan({ ...create, assertions: [created.assertion!, { kind: 'text', value: 'Approved' }] });
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+  assert.equal(f.fixture.posts, 1);
+});
+test('AF, AK: a footer cannot fix a failing paragraph, and failed means tested', async (t) => {
+  const f = await app(t);
+  await f.change('<p>Rejected</p>');
+  await f.confirm();
+  await f.scan();
+  await f.change('<p>Rejected</p><footer>Approved</footer>');
+  const task = await f.task();
+  assert.equal(task.status, 'defect');
+  assert.equal(task.attempt, 1);
+  const query = (request: string) =>
+    command(f.root, 'history', () => ({}), new Map([['request', request]])) as Promise<unknown[]>;
+  assert.equal((await query('never tested')).length, 0);
+  assert.equal((await query('never verified')).length, 1);
+  await f.change('<p>Approved</p><footer>Approved</footer>');
+  assert.equal((await f.task()).status, 'closed');
+});
+test('AH: identical effects at different indices require replay permission', async (t) => {
+  const f = await app(t, { ...operationConfig, overrides: { replay: 'deny' } });
+  await f.change();
+  await f.confirm('Must return HTTP 201');
+  f.fixture.postStatus = 201;
+  await f.plan(created, { ...created });
+  await f.scan();
+  await f.scan();
+  assert.equal(f.fixture.posts, 1);
+  assert.match((await f.task()).blocked!, /Denied replay/);
+});
+const discovery: Config['discovery'] = [{ ...target, operation: 'create', permission: 'test-data' }];
+test('AH: recurring discovery respects explicit denial as well as opt-in', async (t) => {
+  const f = await app(t, { ...operationConfig, discovery, overrides: { replay: 'deny' } });
+  await f.scan();
+  await f.scan();
+  assert.equal(f.fixture.posts, 1);
+  assert.ok((await f.report()).runs.at(-1)!.gaps.some((g) => g.includes('replay')));
+  await f.invoke('configure', { ...f.config, overrides: { replay: 'auto' } });
+  await f.scan();
+  assert.equal(f.fixture.posts, 2);
+});
+test('AI: project-only evidence gets triage before any route is assumed', async (t) => {
+  const f = await app(t);
+  mkdirSync(resolve(f.root, 'Project Context'));
+  const filename = 'Project Context/policy.md';
+  writeFileSync(resolve(f.root, filename), 'First');
+  await f.invoke('configure', { ...f.config, context: [filename] });
+  await f.scan();
+  writeFileSync(resolve(f.root, filename), 'Revised');
+  await f.scan();
+  await f.scan();
+  const open = (await f.report()).changes.filter((x) => x.status === 'open');
+  assert.equal(open.length, 1);
+  assert.equal(open[0]!.key, 'project');
+  await assert.rejects(f.reply('answer', 'guest:/missing', {}, open[0]!.id), /observed/);
+  await f.reply('answer', 'guest:/', {}, open[0]!.id);
+  assert.equal((await f.report()).board.length, 0);
+  await f.confirm('Must contain Original', {}, open[0]!.id);
+  await f.scan();
+  assert.equal((await f.task()).status, 'closed');
+});
+test('AI: changed field validation and lost permissions are explicit discoveries', async (t) => {
+  const f = await app(t, {}, '<input maxlength="8">');
+  await f.change('<input maxlength="3">');
+  assert.equal((await f.report()).changes.length, 1);
+  f.fixture.getStatus = 403;
+  await f.scan();
+  const r = await f.report();
+  assert.ok(r.changes.some((x) => x.classification === 'permission changed' && x.after === '403'));
+  assert.ok(r.runs.at(-1)!.gaps.includes('guest:/#permission'));
+});
+test('AJ: workflow response from a different build cannot establish a baseline', async (t) => {
+  const f = await app(t);
+  f.fixture.postBuild = 'different';
+  await f.invoke('configure', { ...f.config, ...operationConfig, discovery });
+  await f.scan();
+  const r = await f.report();
+  assert.equal(r.candidate, undefined);
+  assert.equal(r.baseline, undefined);
+  assert.ok(r.runs.at(-1)!.gaps.some((g) => g.includes('build mismatch')));
+  assert.equal(r.runs.at(-1)!.observations[0]!.facts['workflow:create'], undefined);
+});
+test('AJ: the API operation must independently establish its role', async (t) => {
+  const f = await app(
+    t,
+    { ...operationConfig, roles: [{ routes: ['/'], id: 'guest', marker: 'guest session' }] },
+    '<p>guest session</p>',
+  );
+  await f.change('<p>guest session changed</p>');
+  f.fixture.postBody = 'admin session only';
+  f.fixture.postStatus = 201;
+  await f.confirm('Must return HTTP 201');
+  await f.plan(created);
+  await f.scan();
+  await f.scan();
+  assert.equal(f.fixture.posts, 1);
+  assert.ok((await f.task()).pending);
+  assert.equal((await f.task()).verified, undefined);
+});
+test('AK: an unknown ticket and a longer reference cannot suppress a task', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await assert.rejects(f.confirm(undefined, { ticket: 'QA-9999' }), /verified ticket/);
+  const x = (await f.report()).changes[0]!;
+  await f.reply('confirm', 'Proceed', { revision: x.revision });
+  for (const status of statuses) mkdirSync(resolve(f.root, boardRoot, status), { recursive: true });
+  writeFileSync(
+    resolve(f.root, boardRoot, statuses[0], 'issue.md'),
+    '# QA-12: Other work\nOTHER-' + x.id + '@' + x.scan + '-old',
+  );
+  await f.scan();
+  assert.equal((await f.task()).status, 'closed');
+});
+if (process.env.PCQA_TEST_BROWSER === '1') {
+  test('AG: monitoring exclusions never erase prohibited content from evidence', async (t) => {
+    const f = await app(t, { browser: true, hide: ['.volatile'] });
+    await f.change('<p>Updated</p><p class="volatile">Restricted</p>');
+    await f.confirm('Guests must never see Restricted');
+    await f.scan();
+    assert.equal((await f.task()).status, 'defect');
+  });
+  test('AG: a failed Save cannot use document status even with a successful banner', async (t) => {
+    const f = await app(t, {
+      browser: true,
+      explore: false,
+      operations: ['save'],
+      profiles: {
+        save: {
+          ...target,
+          permission: 'test-data',
+          steps: [
+            { action: 'click', selector: 'button' },
+            { action: 'wait', selector: '#done' },
+          ],
+          allowWrites: [{ path: '/', method: 'POST' }],
+        },
+      },
+    });
+    await f.change(
+      "<button onclick=\"fetch('/',{method:'POST'}).then(()=>document.body.innerHTML='<p id=done>Approved</p>')\">Save</button>",
+    );
+    f.fixture.postStatus = 500;
+    await f.confirm('Must return HTTP 200; Must display Approved');
+    await f.plan({
+      ...target,
+      operation: 'save',
+      expected: 'Save must display Approved',
+      assertions: [
+        { kind: 'status', value: '200' },
+        { kind: 'rendered', value: 'Approved' },
+      ],
+    });
+    await f.scan();
+    const task = await f.task();
+    assert.equal(f.fixture.posts, 1);
+    assert.equal(task.status, 'defect');
+    assert.match(task.results[0]!.actual, /HTTP 500/);
+  });
+  test('AI: delegated navigation beside a recognized button remains observable', async (t) => {
+    const page = (v: string) =>
+      '<button onclick="void 0">Details</button><div class="more">More</div><script>document.addEventListener("click",e=>{if(e.target.matches(".more"))document.body.innerText="' +
+      v +
+      '"})</script>';
+    const f = await app(t, { browser: true }, page('old'));
+    await f.change(page('new'));
+    assert.ok((await f.report()).changes.some((x) => x.facet === 'interactive:1'));
+  });
+}
+
+test('AJ: denied access suspends discovery writes', async (t) => {
+  const f = await app(t, { ...operationConfig, discovery, overrides: { replay: 'auto' } });
+  f.fixture.getStatus = 403;
+  await f.scan();
+  assert.equal(f.fixture.posts, 1);
+  assert.ok((await f.report()).runs.at(-1)!.gaps.includes('guest:/#permission'));
+});
+if (process.env.PCQA_TEST_BROWSER === '1')
+  test('AH: one click cannot submit the same payload twice when replay is denied', async (t) => {
+    const f = await app(t, {
+      browser: true,
+      explore: false,
+      overrides: { replay: 'deny' },
+      operations: ['save'],
+      profiles: {
+        save: {
+          ...target,
+          permission: 'test-data',
+          steps: [
+            { action: 'click', selector: 'button' },
+            { action: 'wait', selector: '#done' },
+          ],
+          allowWrites: [{ path: '/', method: 'POST' }],
+        },
+      },
+    });
+    await f.change(
+      "<button onclick=\"Promise.allSettled([1,2].map(()=>fetch('/',{method:'POST',body:'abc'}))).then(()=>this.id='done')\">Save</button>",
+    );
+    await f.confirm('Using save, Must return HTTP 200');
+    await f.scan();
+    assert.equal(f.fixture.posts, 1);
+    assert.ok((await f.task()).pending);
+    assert.equal((await f.task()).verified, undefined);
+  });
+
+test('AE, AF: distinct named actions allow different statuses with separate payloads', async (t) => {
+  const f = await app(t, {
+    operations: ['readTitle', 'create'],
+    profiles: { ...operationConfig.profiles, readTitle: { ...target, permission: 'read', method: 'GET' } },
+  });
+  await f.change();
+  f.fixture.postStatus = 201;
+  f.fixture.postBody = 'Created';
+  await f.reply('answer', 'Using readTitle, Must return HTTP 200; Must contain Approved');
+  await f.reply('answer', 'Using create, Must return HTTP 201; Must contain Created');
+  await f.reply('confirm', 'Reviewed separately', { revision: (await f.report()).changes[0]!.revision });
+  await f.scan();
+  const task = await f.task();
+  assert.equal(task.status, 'closed');
+  assert.equal(f.fixture.posts, 1);
+  assert.deepEqual(
+    task.plan!.cases.map((k) => k.operation),
+    ['readTitle', 'create'],
+  );
+  assert.deepEqual(
+    task.results.map((r) => r.passed),
+    [true, true],
+  );
 });

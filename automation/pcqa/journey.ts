@@ -1,5 +1,5 @@
 import { assertions } from './criteria.js';
-import type { Page, BrowserContext } from 'playwright';
+import type { Page, BrowserContext, Request } from 'playwright';
 import { allowed, hash, keyOf, type Check, type Config, type Role } from './model.js';
 import { digest, requireText } from '../shared/store.js';
 
@@ -19,6 +19,8 @@ export type Profile = {
   fields?: string[];
   allowWrites?: { path: string; method: string }[];
   tokenEnv?: string;
+  responseMarker?: string;
+  response?: { method: string; path: string };
 };
 export function validateProfiles(c: Config) {
   for (const [name, p] of Object.entries(c.profiles ?? {})) {
@@ -40,6 +42,19 @@ export function validateProfiles(c: Config) {
     for (const w of p.allowWrites ?? [])
       if (!allowed(c, w.path) || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(w.method))
         throw Error('Invalid write path.');
+    if (p.responseMarker !== undefined) requireText(p.responseMarker);
+    if (!p.steps && c.browser && c.roles.find((r) => r.id === p.role)?.marker && !p.responseMarker)
+      throw Error('Provide an API role response marker before enabling this operation.');
+    if (
+      p.response &&
+      (!p.steps ||
+        !allowed(c, p.response.path) ||
+        (p.response.method !== 'GET' &&
+          !p.allowWrites?.some((w) => w.method === p.response!.method && w.path === p.response!.path)))
+    )
+      throw Error('Invalid operation response selection.');
+    if (p.steps && p.allowWrites?.length && p.response?.method === 'GET')
+      throw Error('Bind a writing journey to its write response.');
     if (p.steps && !c.browser) throw Error('Use browser mode for journeys.');
     for (const step of p.steps ?? []) {
       requireText(step.selector);
@@ -53,10 +68,17 @@ export function validateProfiles(c: Config) {
       throw Error('Discovery scope mismatch.');
   }
 }
-export async function rendered(page: Page, selector = 'body', full = false) {
+export async function rendered(
+  page: Page,
+  selector = 'body',
+  full = false,
+  elements?: Record<number, string>,
+) {
   const scope = page.locator(selector);
   if (!(await scope.isVisible())) return '';
-  return scope.evaluate((root, full) => {
+  const result = await scope.evaluate((root, full) => {
+    const indexes = new Map(Array.from(document.querySelectorAll('*'), (el, i) => [el, i] as const));
+    const texts: Record<number, string> = {};
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const parts: string[] = [];
     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -80,10 +102,16 @@ export async function rendered(page: Page, selector = 'body', full = false) {
         const hit = document.elementFromPoint(x, y);
         return hit === el || (!!hit && el.contains(hit));
       });
-      if (shown) parts.push(n.textContent);
+      if (shown) {
+        parts.push(n.textContent);
+        const i = indexes.get(el)!;
+        texts[i] = ((texts[i] ?? '') + ' ' + n.textContent).replace(/\s+/g, ' ').trim();
+      }
     }
-    return parts.join(' ').replace(/\s+/g, ' ').trim();
+    return { text: parts.join(' ').replace(/\s+/g, ' ').trim(), texts };
   }, full);
+  if (elements) Object.assign(elements, result.texts);
+  return result.text;
 }
 export function assertion(
   k: Check,
@@ -92,11 +120,14 @@ export function assertion(
   visible = false,
   displayed?: string,
   allDisplayed?: string,
+  targets?: Record<string, { text: string; rendered?: string }>,
 ) {
   const tests = assertions(k);
   if (!tests.length || (!tests.some((a) => a.kind === 'status') && (status < 200 || status >= 300)))
     return false;
   return tests.every((a) => {
+    if (k.binding && targets && k.binding.value === a.value && (a.kind === 'text' || a.kind === 'rendered'))
+      return !!targets[k.binding.facet]?.[a.kind]?.includes(a.value);
     if (a.kind === 'status') return status === Number(a.value);
     if (a.kind === 'rendered' || a.kind === 'not-rendered') {
       const evidence = a.kind === 'rendered' ? displayed : allDisplayed;
@@ -139,7 +170,17 @@ export async function perform(
     });
   const header = (c.buildHeader ?? 'x-build-id').toLowerCase();
   const builds = new Set<string>();
-  let allDisplayed: string | undefined;
+  let allDisplayed: string | undefined, displayed: string | undefined;
+  const role = c.roles.find((r) => r.id === p.role)!;
+  const requests: Request[] = [];
+  const selected = (r: Request) => {
+    const url = new URL(r.url());
+    if (url.origin !== c.origin) return false;
+    const path = url.pathname + url.search;
+    return p.response
+      ? path === p.response.path && r.method() === p.response.method
+      : !['GET', 'HEAD'].includes(r.method());
+  };
   let status = 0,
     body = '',
     visible = false;
@@ -153,10 +194,18 @@ export async function perform(
         if (new URL(res.url()).origin !== c.origin) return;
         const build = res.headers()[header];
         if (build) builds.add(digest(build));
-        if (res.request().isNavigationRequest() && res.frame() === page.mainFrame()) status = res.status();
+        if (
+          !p.response &&
+          !p.allowWrites?.length &&
+          res.request().isNavigationRequest() &&
+          res.frame() === page.mainFrame()
+        )
+          status = res.status();
       });
       status = (await page.goto(c.origin + p.route))?.status() ?? 0;
-      const role = c.roles.find((r) => r.id === p.role)!;
+      page.on('request', (r) => {
+        if (selected(r)) requests.push(r);
+      });
       if (role.marker) await page.locator(role.marker).first().waitFor({ state: 'visible' });
       for (const step of p.steps) {
         guard();
@@ -187,8 +236,26 @@ export async function perform(
             break;
         }
       }
+      if (p.response || p.allowWrites?.length) {
+        if (!requests.length) await page.waitForRequest(selected, { timeout: 5000 });
+        if (requests.length !== 1) throw Error('Incomplete inspection. Select one operation response.');
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const response = await Promise.race([
+          requests[0]!.response(),
+          new Promise<never>((_, reject) => {
+            timeout = setTimeout(() => reject(Error('Incomplete inspection. Operation timed out.')), 15000);
+          }),
+        ]).finally(() => clearTimeout(timeout));
+        if (!response) throw Error('Incomplete inspection. Operation response missing.');
+        status = response.status();
+        if (!response.headers()[header] && builds.size)
+          throw Error('Application changed. Operation build missing.');
+        body = await response.text();
+        if (requests.length !== 1) throw Error('Incomplete inspection. Multiple operation responses.');
+      }
       if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
-      body = await rendered(page, p.selector);
+      displayed = await rendered(page, p.selector);
+      if (!p.response && !p.allowWrites?.length) body = displayed;
       if (assertions(k).some((a) => a.kind === 'not-rendered'))
         allDisplayed = await rendered(page, 'body', true);
       const control = assertions(k).find((a) => a.kind === 'enabled' || a.kind === 'visible');
@@ -207,6 +274,7 @@ export async function perform(
           })) &&
           (control.kind !== 'enabled' || (await element.isEnabled()));
       }
+      if (requests.length > 1) throw Error('Incomplete inspection. Multiple operation responses.');
     } finally {
       await page.close();
     }
@@ -240,13 +308,15 @@ export async function perform(
     status = response.status;
     body = await response.text();
   }
+  const marker = p.responseMarker ?? (!p.steps && !c.browser ? role.marker : undefined);
+  if (marker && !body.includes(marker)) throw Error('Incomplete inspection. Operation role marker missing.');
   if (!status) throw Error('Unknown journey result.');
   return {
-    passed: assertion(k, status, body, visible, p.steps ? body : undefined, allDisplayed),
+    passed: assertion(k, status, body, visible, displayed, allDisplayed),
     builds: [...builds],
     status,
-    fingerprint: hash([status, body]),
-    reference: 'HTTP ' + status + ' SHA-256 ' + hash(body),
+    fingerprint: hash([status, body, displayed]),
+    reference: 'HTTP ' + status + ' SHA-256 ' + hash([body, displayed]),
   };
 }
 
@@ -269,7 +339,7 @@ export async function expand(
   const selector =
     '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a),[tabindex]:not(a,input,textarea,select,[tabindex="-1"]),[role=menuitem],[role=switch],[role=link]:not(a)' +
     (delegated
-      ? ',div[id]:not(:has(*)),span[id]:not(:has(*)),[data-action]:not(a),[style*="cursor"]:not(a)'
+      ? ',div:is([id],[class]):not(:has(*)),span:is([id],[class]):not(:has(*)),[data-action]:not(a),[style*="cursor"]:not(a)'
       : '');
   const navigable = (item: ReturnType<Page['locator']>) =>
     item.evaluate((n) => {

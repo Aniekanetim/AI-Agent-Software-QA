@@ -28,6 +28,7 @@ import {
   notify,
   now,
   policy,
+  effect,
   operationActions,
   read,
   type Action,
@@ -86,7 +87,7 @@ function ready(s: State, id: string) {
   if (
     !x.requirements ||
     x.evidence !== evidenceKey(scan) ||
-    scan.gaps.some((g) => /^(board|map|source|context):/.test(g))
+    scan.gaps.some((g) => /^(board|map|source|context|scope):/.test(g))
   )
     throw Error('Incomplete inspection of linked evidence.');
   const keys = [x.key, ...related(s, x.key), ...(t.plan?.cases.map(keyOf) ?? [])];
@@ -124,6 +125,21 @@ export function design(s: State, id: string, plan: Plan) {
     if (!s.known[keyOf(k)] || !(keyOf(k) === x.key || related(s, x.key).includes(keyOf(k))))
       throw Error('Outside confirmed scope.');
     const tests = assertions(k);
+    if (!k.regression) {
+      delete k.binding;
+      const primary = x.criteria?.find(
+        (rule) => rule.assertion?.kind === 'text' || rule.assertion?.kind === 'rendered',
+      );
+      if (
+        primary?.assertion &&
+        k.criteria?.includes(primary.id) &&
+        /:[0-9]+$/.test(x.facet) &&
+        !x.facet.startsWith('interactive:') &&
+        (!k.operation ||
+          (c.profiles?.[k.operation]?.permission === 'read' && !c.profiles[k.operation]!.steps))
+      )
+        k.binding = { facet: x.facet, value: primary.assertion.value };
+    }
     if (
       !Array.isArray(tests) ||
       !tests.length ||
@@ -214,6 +230,7 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
             fresh.observation.build !== previous.build
           )
             throw Error('Application changed. Inspect again.');
+          return !k.binding || !!fresh.targets[k.binding.facet]?.text.includes(k.binding.value);
         } finally {
           await ctx?.browser()?.close();
         }
@@ -234,8 +251,11 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
         throw Error('Application changed. Operation build mismatch.');
       }
       guard();
-      await verify(true);
-      return { passed: r.passed, actual: r.reference };
+      const matched = await verify(true);
+      return {
+        passed: r.passed && matched,
+        actual: r.reference + (matched ? '' : ' — changed component did not match'),
+      };
     }
     const r = await adapter(c, 'execute', { key, check: k });
     if (typeof r.passed !== 'boolean') throw Error('Missing outcome.');
@@ -245,13 +265,19 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
   const role = c.roles.find((r) => r.id === k.role)!;
   const context = await session(root, c, role);
   try {
-    const { body, displayed, allDisplayed, observation: o } = await observe(c, role, k.route, context, guard);
+    const {
+      body,
+      displayed,
+      allDisplayed,
+      targets,
+      observation: o,
+    } = await observe(c, role, k.route, context, guard);
     const prior = s.known[keyOf(k)]!;
     const core = (facts: Record<string, string>) =>
       Object.entries(facts).filter(([key]) => !key.startsWith('workflow:'));
     if (o.build !== prior.build || hash(core(o.facts)) !== hash(core(prior.facts)))
       throw Error('Application changed. Inspect again.');
-    const passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed);
+    const passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed, targets);
     return {
       passed,
       actual:
@@ -269,7 +295,7 @@ function availableTickets(root: string, x: Change) {
           (file) =>
             eligibleTicket(file.status) &&
             ['Ready for QA', 'Retest'].includes(file.status) &&
-            file.text.includes(x.id + '@' + x.scan),
+            file.text.split(/[^a-zA-Z0-9_@-]+/).includes(x.id + '@' + x.scan),
         )
         .map((f) => f.id)
     : [];
@@ -280,18 +306,21 @@ function availableTickets(root: string, x: Change) {
 function textPlan(s: State, x: Change): Plan | undefined {
   const rules = x.criteria?.filter((r) => r.assertion) ?? [];
   if (!rules.length || x.criteria?.some((r) => !r.assertion && r.disposition !== 'context')) return;
+  const operations = new Set(rules.map((r) => r.operation));
   const { role, route } = s.known[x.key]!;
-  const cases: Check[] = [
-    {
+  const cases: Check[] = [...operations].map((operation) => {
+    const group = rules.filter((rule) => rule.operation === operation);
+    return {
       role,
       route,
-      expected: [...new Set(rules.map((r) => r.text))].join('; '),
-      criteria: rules.map((r) => r.id),
-      ...(rules.length === 1
-        ? { assertion: rules[0]!.assertion }
-        : { assertions: rules.map((r) => r.assertion!) }),
-    },
-  ];
+      operation,
+      expected: [...new Set(group.map((r) => r.text))].join('; '),
+      criteria: group.map((r) => r.id),
+      ...(group.length === 1
+        ? { assertion: group[0]!.assertion }
+        : { assertions: group.map((r) => r.assertion!) }),
+    };
+  });
   for (const key of related(s, x.key)) {
     for (const t of s.board.filter(
       (t) =>
@@ -386,10 +415,9 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
   const update =
     !k && !!t.ticket && t.attempt > 1 && t.synced !== t.attempt && !!c.operations?.includes('update');
   const profile = c.profiles?.[k?.operation ?? ''];
+  const write = k?.operation && profile?.permission !== 'read' ? effect(c, k) : undefined;
   const repeatedWrite =
-    k?.operation &&
-    profile?.permission !== 'read' &&
-    t.results.some((r) => r.index === index && r.attempt < t.attempt);
+    write && (s.writes?.[write] || t.results.some((r) => r.index === index && r.attempt < t.attempt));
   const submit = !k && failed && !!c.operations?.includes('submit') && !t.ticket;
   if (submit) {
     // Board contents may change during the execution of a long plan.
@@ -422,6 +450,10 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
   edit(root, (s) => {
     const { t } = ready(s, id);
     for (const action of checks) gate(s, t, action);
+    if (write) {
+      (s.writes ??= {})[write] = key;
+      delete t.approvals.replay;
+    }
     t.status = 'running';
     delete t.blocked;
     if ((k?.operation && profile?.permission !== 'read') || submit || update) t.pending = key;

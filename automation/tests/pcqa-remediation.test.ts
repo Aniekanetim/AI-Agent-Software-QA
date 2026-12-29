@@ -473,6 +473,14 @@ test('B, D, G: scoped contact, priority, no-test, related tickets and audited QA
   await f.confirm();
   await f.reply('priority', 'PCQA-1', 'Release blocker', { priority: 99 });
   assert.equal(read(f.root).board[0]!.priorityOverride, 99);
+  await assert.rejects(
+    f.reply('link', 'PCQA-1', 'Missing ticket', { ticket: 'QA-10' }),
+    /existing open ticket/,
+  );
+  const { edit } = await import('../pcqa/model.js');
+  edit(f.root, (s) => {
+    s.runs.at(-1)!.tickets = [{ id: 'QA-10', title: 'Already in QA' }];
+  });
   await f.reply('link', 'PCQA-1', 'Already in QA', { ticket: 'QA-10' });
   await run(f.root);
   assert.equal(read(f.root).board[0]!.results.length, 0);

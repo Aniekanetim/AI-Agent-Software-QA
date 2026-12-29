@@ -37,7 +37,14 @@ function visibility(text: string) {
       value: literal(passive[1]!),
     };
 }
+// Do not turn a precondition into part of a negative literal.
+function conditional(text: string) {
+  return /\b(after|before|until|unless|except|while|once|whenever|when|if|during|provided that|depending on)\b/i.test(
+    text.replace(/"[^"]*"/g, ''),
+  );
+}
 function parse(text: string, role?: string): Assertion[] {
+  if (conditional(text)) return [];
   const status = /^(?:must|should) return HTTP (\d{3})[.]?$/i.exec(text);
   if (status) return [{ kind: 'status', value: status[1]! }];
   const json = /^([\w.]+) must equal JSON (.+)$/i.exec(text);
@@ -79,6 +86,9 @@ export function criteria(id: string, answers: string[], outcomes: Change['outcom
     const number = index + 1,
       prefix = id + '-R' + number;
     const text = answer.trim();
+    const scoped = /^using ([\w-]+),\s*(.+)$/i.exec(text);
+    const statement = scoped?.[2] ?? text;
+    const operation = scoped?.[1];
     const boundary =
       /^[a-zA-Z]\w* accepts integers \d+ to \d+ inclusive, valid HTTP \d{3}, invalid HTTP \d{3}[.]?$/i.test(
         text,
@@ -87,16 +97,18 @@ export function criteria(id: string, answers: string[], outcomes: Change['outcom
       rules.push({ id: prefix, text, disposition: 'boundary' });
       continue;
     }
-    const parts = text.split(/\s*;\s*|\s+and\s+(?=(?:must|should)\s)/i);
+    const parts = statement.split(/\s*;\s*|\s+and\s+(?=(?:must|should)\s)/i);
     let statements = parts;
     if (parts.some((part) => !parse(part, role).length)) {
       const normalized = outcomes.filter((o) => o.answer === number).map((o) => o.statement);
-      if (normalized.length)
+      if (normalized.length && !conditional(text) && !operation)
         statements = [...parts.filter((part) => parse(part, role).length), ...normalized];
     }
     const parsed = statements.map((part) => parse(part, role));
     if (parsed.every((list) => list.length)) {
-      parsed.flat().forEach((assertion, j) => rules.push({ id: prefix + '.' + (j + 1), text, assertion }));
+      parsed
+        .flat()
+        .forEach((assertion, j) => rules.push({ id: prefix + '.' + (j + 1), text, assertion, operation }));
     } else {
       const context =
         index > 0 &&
@@ -113,13 +125,17 @@ export function criteria(id: string, answers: string[], outcomes: Change['outcom
   return rules;
 }
 
+export function unresolvedAnswer(x?: Change) {
+  const rule = x?.criteria?.find((r) => r.disposition === 'unresolved');
+  return rule ? Number(rule.id.split('-R').at(-1)) : undefined;
+}
 export function clarification(x?: Change) {
   const rule = x?.criteria?.find((r) => r.disposition === 'unresolved');
   if (rule)
     return (
       'What observable outcome should answer ' +
       rule.id.split('-R').at(-1) +
-      ' produce? Use correct with replaces to clarify it.'
+      ' produce? Describe one verifiable outcome in the applicable state or use correct with replaces.'
     );
 }
 
@@ -127,6 +143,24 @@ export function conflict(answers: string[]) {
   const scalar = new Map<string, string>();
   const facts = new Map<string, { index: number; negative: boolean }>();
   for (const [i, answer] of answers.entries()) {
+    const operation = /^using ([\w-]+),/i.exec(answer)?.[1] ?? '';
+    for (const part of answer.split(/\s*;\s*|\s+and\s+(?=(?:must|should)\s)/i)) {
+      const status = /^(?:must|should) return HTTP (\d{3})[.]?$/i.exec(
+        part.trim().replace(/^using [\w-]+,\s*/i, ''),
+      );
+      if (status) {
+        const prior = scalar.get(':status:' + operation);
+        if (prior && prior !== status[1])
+          return (
+            'Conflicting HTTP statuses ' +
+            prior +
+            ' and ' +
+            status[1] +
+            '. Which answer should be replaced using correct and replaces?'
+          );
+        scalar.set(':status:' + operation, status[1]!);
+      }
+    }
     const visual = visibility(answer);
     if (visual) {
       const normalize = (v: string) =>
@@ -201,6 +235,7 @@ export function trace(x: Change, plan: Plan, numeric?: Plan) {
   for (const rule of rules) {
     const a = rule.assertion;
     const covers = (k: Check) => {
+      if (rule.operation && k.operation !== rule.operation) return false;
       if (!a) return true;
       return assertions(k).some(
         (test) => test.kind === a.kind && test.value === a.value && test.path === a.path,
@@ -225,14 +260,25 @@ export function trace(x: Change, plan: Plan, numeric?: Plan) {
         (a) =>
           a.kind === 'status' &&
           !/^2/.test(a.value) &&
-          !rules.some((r) => r.assertion?.kind === 'status' && r.assertion.value === a.value),
+          !rules.some(
+            (r) =>
+              (!r.operation || r.operation === k.operation) &&
+              r.assertion?.kind === 'status' &&
+              r.assertion.value === a.value,
+          ),
       )
     )
       fail();
   }
-  const responseRules = rules.filter((r) => r.assertion && ['status', 'json'].includes(r.assertion.kind));
-  if (responseRules.length > 1 && !direct.some((k) => responseRules.every((r) => k.criteria?.includes(r.id))))
-    fail();
+  // Only explicitly named profiles may establish separate response contracts.
+  for (const operation of new Set(rules.map((r) => r.operation))) {
+    const group = rules.filter((r) => r.assertion && r.operation === operation);
+    if (
+      group.some((r) => ['status', 'json'].includes(r.assertion!.kind)) &&
+      !direct.some((k) => group.every((r) => k.criteria?.includes(r.id)))
+    )
+      fail();
+  }
   if (numeric)
     for (const expected of numeric.cases) {
       const actual = direct.find(

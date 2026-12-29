@@ -206,6 +206,7 @@ export function priority(s: State, x: Change) {
 }
 export function executionKey(c: Config) {
   return hash([
+    'ae-al',
     c.origin,
     c.environment,
     c.roles,
@@ -245,6 +246,7 @@ export function currentVerification(s: State, id: string, seen = new Set<string>
   const basis = verificationBasis(s, x.key, t.plan);
   const results = t.results.filter((r) => r.attempt === t.attempt);
   return (
+    !obs?.gaps.some((g) => g.startsWith('scope:')) &&
     t.verified.build === s.known[x.key]!.build &&
     t.verified.basis === basis &&
     t.plan.cases.every((_, i) => results.some((r) => r.index === i && r.passed && r.basis === basis)) &&
@@ -284,6 +286,12 @@ export function history(s: State, since?: string) {
       unresolved: current.filter((x) => ['open', 'deferred'].includes(x.status)).map((x) => x.id),
       confirmed: current.filter((x) => x.status === 'confirmed').map((x) => x.id),
       verification,
+      neverTested: !s.board.some((t) =>
+        t.results.some((r) => {
+          const k = t.plan?.cases[r.index];
+          return k && keyOf(k) === key;
+        }),
+      ),
       neverVerified: !verification.length,
       expired: verification.filter((v) => !v.current).map((v) => v.id),
       awaitingRetest: s.board

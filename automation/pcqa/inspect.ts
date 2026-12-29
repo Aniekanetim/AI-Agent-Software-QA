@@ -11,6 +11,7 @@ import { assertNonsecret, digest, privatePath, requireText } from '../shared/sto
 import {
   allowed,
   policy,
+  effect,
   operationActions,
   edit,
   keyOf,
@@ -33,15 +34,25 @@ export async function adapter(c: Config, kind: string, payload: unknown) {
   return result;
 }
 
-function htmlFacts(html: string, descriptions?: Record<string, string>) {
+function htmlFacts(
+  html: string,
+  descriptions?: Record<string, string>,
+  renderedText: Record<number, string> = {},
+  masked = new Set<number>(),
+) {
+  const targets: Record<string, { text: string; rendered?: string }> = {};
+  let index = -1;
   const facts: Record<string, string> = {},
     links: string[] = [],
     counts = new Map<string, number>();
-  function visit(node: DefaultTreeAdapterMap['node'], parent = '') {
+  function visit(node: DefaultTreeAdapterMap['node'], parent = '', hidden = false, ignored = false) {
     if ('tagName' in node) {
-      if (['script', 'style', 'noscript', 'head', 'template'].includes(node.tagName)) return;
+      index++;
+      ignored ||=
+        masked.has(index) || ['script', 'style', 'noscript', 'head', 'template'].includes(node.tagName);
       const attrs = Object.fromEntries(node.attrs.map((a) => [a.name, a.value]));
       if (attrs.href && node.tagName === 'a') links.push(attrs.href);
+      hidden ||= 'hidden' in attrs || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(attrs.style ?? '');
       const tag = node.tagName;
       const identity = attrs['data-testid'] || attrs.id || attrs.name;
       const base = identity ? tag + '#' + digest(identity).slice(0, 12) : parent + '/' + tag;
@@ -66,6 +77,19 @@ function htmlFacts(html: string, descriptions?: Record<string, string>) {
             'aria-label',
             'placeholder',
             'class',
+            'minlength',
+            'maxlength',
+            'step',
+            'multiple',
+            'accept',
+            'checked',
+            'selected',
+            'aria-required',
+            'aria-disabled',
+            'aria-checked',
+            'aria-expanded',
+            'inputmode',
+            'autocomplete',
             'min',
             'max',
             'pattern',
@@ -75,14 +99,18 @@ function htmlFacts(html: string, descriptions?: Record<string, string>) {
         )
         .map((a) => [a.name, a.name === 'href' ? a.value.split(/[?#]/)[0] : a.value])
         .sort();
-      if (descriptions && text) descriptions[parent] = clean(text);
-      if (text || attributes.length || ['input', 'button', 'form', 'select', 'textarea'].includes(tag))
+      targets[parent] = { text: hidden ? '' : text, rendered: renderedText[index] };
+      if (!ignored && descriptions && text) descriptions[parent] = clean(text);
+      if (
+        !ignored &&
+        (text || attributes.length || ['input', 'button', 'form', 'select', 'textarea'].includes(tag))
+      )
         facts[parent] = digest(JSON.stringify([attributes, text]));
     }
-    if ('childNodes' in node) node.childNodes.forEach((child) => visit(child, parent));
+    if ('childNodes' in node) node.childNodes.forEach((child) => visit(child, parent, hidden, ignored));
   }
   visit(parse(html));
-  return { facts, links };
+  return { facts, links, targets };
 }
 
 export async function session(
@@ -116,12 +144,17 @@ export async function session(
         };
       });
     await context.routeWebSocket('**/*', (socket) => socket.close());
+    const effects = new Set<string>();
     await context.route('**/*', (route) => {
       const request = route.request(),
         url = new URL(request.url());
       const path = url.pathname + url.search;
       const permitted = profile?.allowWrites?.some((w) => w.path === path && request.method() === w.method);
       if (permitted) {
+        // Prevent an accidental double submission inside a single approved journey.
+        const fingerprint = digest(JSON.stringify([request.method(), path, request.postData()]));
+        if (effects.has(fingerprint) && policy(c).replay !== 'auto') return route.abort();
+        effects.add(fingerprint);
         try {
           guard();
         } catch {
@@ -157,6 +190,8 @@ export async function observe(
   const descriptions: Record<string, string> = {},
     gaps: string[] = [];
   let displayed: string | undefined, allDisplayed: string | undefined;
+  const renderedText: Record<number, string> = {},
+    masked = new Set<number>();
   let exploration: Awaited<ReturnType<typeof expand>> | undefined;
   let status: number,
     body: string,
@@ -175,15 +210,20 @@ export async function observe(
       status = response.status();
       build = response.headers()[(c.buildHeader ?? 'x-build-id').toLowerCase()] ?? '';
       type = response.headers()['content-type'] ?? '';
-      if (role.marker && status !== 404)
-        await page.locator(role.marker).first().waitFor({ state: 'visible' });
-      for (const selector of c.hide ?? [])
-        await page.locator(selector).evaluateAll((nodes) => nodes.forEach((n) => n.remove()));
+      if (role.marker && status < 400) await page.locator(role.marker).first().waitFor({ state: 'visible' });
+      const masks = (c.hide ?? []).map((s) => page.locator(s));
+      for (const mask of masks) {
+        const indices = await mask.evaluateAll((nodes) => {
+          const all = Array.from(document.querySelectorAll('*'));
+          return nodes.map((n) => all.indexOf(n));
+        });
+        for (const i of indices) masked.add(i);
+      }
       body = type.includes('json') ? await response.text() : await page.content();
       if (!type.includes('json'))
-        visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true }));
+        visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true, mask: masks }));
       if (type.includes('html') && status < 400) {
-        displayed = await rendered(page);
+        displayed = await rendered(page, 'body', false, renderedText);
         allDisplayed = await rendered(page, 'body', true);
       }
       if (c.explore !== false && type.includes('html') && status < 400) {
@@ -213,13 +253,18 @@ export async function observe(
       /<(script|iframe|canvas|form)\b|\son(click|change)\s*=/i.test(body)
     )
       gaps.push('requires-browser');
-    if (role.marker && !body.includes(role.marker)) throw Error('Role marker missing.');
+    if (role.marker && status < 400 && !body.includes(role.marker)) throw Error('Role marker missing.');
   }
-  if (status !== 404 && (status < 200 || status >= 300)) throw Error('Inspection unavailable.');
+  if ([401, 403].includes(status)) gaps.push('permission');
+  else if (status !== 404 && (status < 200 || status >= 300)) throw Error('Inspection unavailable.');
   const elapsed = Date.now() - started;
-  const { facts, links } = type.includes('html')
-    ? htmlFacts(body, c.evidenceText ? descriptions : undefined)
-    : { facts: { body: digest(body) } as Record<string, string>, links: [] };
+  const { facts, links, targets } = type.includes('html')
+    ? htmlFacts(body, c.evidenceText ? descriptions : undefined, renderedText, masked)
+    : {
+        facts: { body: digest(body) } as Record<string, string>,
+        links: [],
+        targets: {} as Record<string, { text: string; rendered?: string }>,
+      };
   if (exploration) {
     Object.assign(facts, exploration.states);
     links.push(...exploration.links);
@@ -280,6 +325,7 @@ export async function observe(
   if (type.includes('html')) visible(parse(body));
   return {
     observation,
+    targets,
     gaps: [...new Set(gaps)],
     displayed,
     allDisplayed,
@@ -351,8 +397,16 @@ export async function collect(root: string, state: State, trigger: string, guard
             gaps,
             displayed,
             allDisplayed,
+            targets,
           } = await observe(c, role, route, context, guard);
           for (const gap of gaps) scan.gaps.push(keyOf(o) + '#' + gap);
+          if (gaps.includes('permission')) {
+            scan.gaps.push(keyOf(o));
+            const old = state.known[keyOf(o)];
+            if (old) o.facts = { ...old.facts, status: o.facts.status! };
+            scan.observations.push(o);
+            continue;
+          }
           // Only a previously confirmed, failed assertion can identify a fix candidate.
           for (const task of state.board.filter(
             (t) => t.status === 'defect' && t.execution === executionKey(c),
@@ -378,6 +432,7 @@ export async function collect(root: string, state: State, trigger: string, guard
                 const probe = await journey(root, c, p, k, scan.id + ':probe:' + task.id + ':' + i, guard);
                 passed =
                   probe.passed &&
+                  (!k.binding || !!targets[k.binding.facet]?.text.includes(k.binding.value)) &&
                   probe.builds.every((b) => b === o.build) &&
                   (!o.build || probe.builds.length > 0);
               } else if (assertions(k).length) {
@@ -386,7 +441,7 @@ export async function collect(root: string, state: State, trigger: string, guard
                   displayed === undefined
                 )
                   continue;
-                passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed);
+                passed = assertion(k, Number(o.facts.status), body, false, displayed, allDisplayed, targets);
               }
               if (passed) (scan.matches ??= []).push(task.id + ':' + i);
             }
@@ -405,11 +460,17 @@ export async function collect(root: string, state: State, trigger: string, guard
     }
     scan.known += routes.size;
   }
+  if (new Set(scan.observations.map((o) => o.build)).size > 1) scan.gaps.push('scope:mixed builds');
   for (const item of c.discovery ?? []) {
     guard();
     const observation = scan.observations.find((o) => keyOf(o) === keyOf(item));
     const operation = keyOf(item) + '#' + item.operation;
-    if (!observation || state.inspections?.[operation]) {
+    if (
+      !observation ||
+      state.inspections?.[operation] ||
+      scan.gaps.includes('scope:mixed builds') ||
+      Number(observation.facts.status) >= 400
+    ) {
       scan.gaps.push(operation);
       continue;
     }
@@ -418,10 +479,19 @@ export async function collect(root: string, state: State, trigger: string, guard
       scan.gaps.push(operation);
       continue;
     }
-    if (item.permission !== 'read')
-      edit(root, (s) => {
+    if (item.permission !== 'read') {
+      const approved = edit(root, (s) => {
+        const id = effect(c, item);
+        if (s.writes?.[id] && policy(c).replay !== 'auto') return false;
         (s.inspections ??= {})[operation] = key;
+        (s.writes ??= {})[id] = key;
+        return true;
       });
+      if (!approved) {
+        scan.gaps.push(operation + ' replay');
+        continue;
+      }
+    }
     try {
       guard();
       const p = c.profiles?.[item.operation];
@@ -441,6 +511,14 @@ export async function collect(root: string, state: State, trigger: string, guard
             guard,
           )
         : await adapter(c, 'discover', { ...item, key });
+      if (
+        p &&
+        (result.builds.some((b: string) => b !== observation.build) ||
+          (observation.build && !result.builds.length))
+      ) {
+        scan.gaps.push(operation + ' build mismatch');
+        continue;
+      }
       if (result.status >= 400) throw Error('Discovery unavailable.');
       requireText(result.reference);
       requireText(result.fingerprint);

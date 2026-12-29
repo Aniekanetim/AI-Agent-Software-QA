@@ -93,7 +93,7 @@ async function reviewIntent(root: string, guard: () => void) {
   const x = state.changes.find((z) => z.status === 'open');
   if (
     !x ||
-    latest(state)?.gaps.some((g) => /^(source|context|map|board):/.test(g)) ||
+    latest(state)?.gaps.some((g) => /^(source|context|map|board|scope):/.test(g)) ||
     x.revision ||
     x.conversation.filter((m) => m.kind === 'question').length !==
       x.conversation.filter((m) => m.kind === 'answer').length
@@ -348,7 +348,8 @@ export async function command(
       const query = (options.get('request') ?? '').toLowerCase();
       if (/expired/.test(query)) return result.inventory.filter((o) => o.expired.length);
       if (/awaiting retest/.test(query)) return result.inventory.filter((o) => o.awaitingRetest.length);
-      if (/never (verified|tested)/.test(query)) return result.inventory.filter((o) => o.neverVerified);
+      if (/never tested/.test(query)) return result.inventory.filter((o) => o.neverTested);
+      if (/never verified/.test(query)) return result.inventory.filter((o) => o.neverVerified);
       if (/contradict|failing|defect/.test(query))
         return result.inventory.filter((o) => o.contradictions.length);
       if (/reintroduced|removed/.test(query))
@@ -370,7 +371,8 @@ export async function command(
       return edit(root, (s) => {
         const config = active(s),
           x = s.changes.find((x) => x.status === 'open');
-        const question = outstanding(x);
+        const prompt = x?.revision && clarification(x);
+        const question = outstanding(x) ?? (prompt ? { kind: 'question', text: prompt } : undefined);
         if (
           !x ||
           x.id !== id ||
@@ -388,6 +390,7 @@ export async function command(
           at: now(),
           contact: true,
           changeId: x.id,
+          confirmation: x.revision,
           questionKey: questionKey(x),
           channel,
           state: 'queued' as const,

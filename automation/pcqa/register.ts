@@ -1,4 +1,4 @@
-import { clarification, criteria, conflict } from './criteria.js';
+import { clarification, criteria, conflict, unresolvedAnswer } from './criteria.js';
 import { authenticate } from './runtime.js';
 import { matches, priority as score, related } from './knowledge.js';
 import { effective, gaps, version } from './reasoning.js';
@@ -104,7 +104,7 @@ export function evidenceKey(scan: Scan) {
     scan.map,
     scan.sources,
     scan.inputs,
-    scan.gaps.filter((g) => /^(source|context|map|board):/.test(g)),
+    scan.gaps.filter((g) => /^(source|context|map|board|scope):/.test(g)),
   ]);
 }
 export function record(s: State, scan: Scan) {
@@ -120,7 +120,7 @@ export function record(s: State, scan: Scan) {
     return;
   }
   const evidence = evidenceKey(scan);
-  const missing = scan.gaps.filter((g) => /^(source|context|map|board):/.test(g));
+  const missing = scan.gaps.filter((g) => /^(source|context|map|board|scope):/.test(g));
   const initial = (x: Change) =>
     missing.length
       ? 'Supporting information unavailable (' +
@@ -133,7 +133,10 @@ export function record(s: State, scan: Scan) {
     s.known[key] = o;
     const facets = new Set([...Object.keys(old?.facts ?? {}), ...Object.keys(o.facts)]);
     const changed = [...facets].filter((f) => old?.facts[f] !== o.facts[f]);
-    const transitions = !old || old.facts.status === '404' || o.facts.status === '404';
+    const transitions =
+      !old ||
+      ['401', '403', '404'].includes(old.facts.status!) ||
+      ['401', '403', '404'].includes(o.facts.status!);
     const changes = transitions
       ? changed.filter((f) => f === 'status')
       : changed.filter((f) => f !== 'visual' || changed.length === 1);
@@ -266,16 +269,18 @@ export function record(s: State, scan: Scan) {
         evidence,
         detail: [old?.descriptions?.[facet], o.descriptions?.[facet]].filter(Boolean).join(' → '),
         classification:
-          deployed && old?.facts[facet] === o.facts[facet]
-            ? 'deployment review'
-            : o.facts.status === '404' || !(facet in o.facts)
-              ? 'removed'
-              : old?.facts.status === '404' ||
-                  (!old?.facts[facet] && s.changes.some((z) => z.key === key && z.facet === facet))
-                ? 'reintroduced'
-                : old?.facts[facet]
-                  ? 'modified'
-                  : 'added',
+          facet === 'status' && ['401', '403'].includes(o.facts.status!)
+            ? 'permission changed'
+            : deployed && old?.facts[facet] === o.facts[facet]
+              ? 'deployment review'
+              : o.facts.status === '404' || !(facet in o.facts)
+                ? 'removed'
+                : old?.facts.status === '404' ||
+                    (!old?.facts[facet] && s.changes.some((z) => z.key === key && z.facet === facet))
+                  ? 'reintroduced'
+                  : old?.facts[facet]
+                    ? 'modified'
+                    : 'added',
       };
       x.suggested = matches(x.key + ' ' + x.detail, scan);
       x.conversation.push(message('question', initial(x)));
@@ -288,6 +293,39 @@ export function record(s: State, scan: Scan) {
           : x.id + ' detected at ' + x.key + '. Clarification queued.',
         first === x ? x : undefined,
       );
+    }
+  }
+  // An unbound project signal is evidence for triage, not proof of deployment.
+  const previous = s.runs
+    .slice(0, -1)
+    .reverse()
+    .find((run) => !run.gaps.some((g) => /^(source|context|map|board|scope):/.test(g)));
+  if (!missing.length && previous && evidenceKey(previous) !== evidence) {
+    for (const prior of s.changes.filter(
+      (z) => z.key === 'project' && ['open', 'deferred'].includes(z.status),
+    ))
+      prior.status = 'superseded';
+    if (!s.changes.some((z) => z.scan === scan.id && z.status !== 'superseded')) {
+      const question =
+        'Project evidence changed. Which observed role and route does it affect? Reply with the role:route key, defer or dismiss.';
+      const item: Change = {
+        id: 'CHG-' + (s.changes.length + 1),
+        key: 'project',
+        facet: 'source',
+        scan: scan.id,
+        build: '',
+        status: 'open',
+        conversation: [message('question', question)],
+        sources: scan.sources,
+        evidence,
+        classification: 'source review',
+        before: evidenceKey(previous),
+        after: evidence,
+        detail: 'Project evidence changed without an observed application difference.',
+      };
+      s.changes.push(item);
+      if (s.changes.find((z) => z.status === 'open') === item) notify(s, item.id + ' ' + question, item);
+      else notify(s, item.id + ' project evidence review queued.');
     }
   }
   for (const t of s.board) {
@@ -350,7 +388,8 @@ export function token(s: State, t: Task, action: Action) {
     t.basis,
     t.attempt,
     t.plan,
-    ['assessment', 'submit', 'close'].includes(action) ? t.results : undefined,
+    ['assessment', 'submit', 'close', 'replay'].includes(action) ? t.results : undefined,
+    action === 'replay' ? s.writes : undefined,
   ]);
 }
 
@@ -422,7 +461,9 @@ export function respond(s: State, kind: string, r: Reply) {
       delete t.ticketReview;
       return;
     }
-    if (kind === 'link' && r.ticket && !t.pending && t.status !== 'superseded') {
+    if (kind === 'link' && r.ticket && !t.pending && !['closed', 'superseded'].includes(t.status)) {
+      if (!latest(s)?.tickets?.some((item) => item.id === r.ticket))
+        throw Error('Select an existing open ticket from the latest scan.');
       requireText(r.ticket);
       t.linked = r.ticket;
       t.status = 'linked';
@@ -484,6 +525,30 @@ export function respond(s: State, kind: string, r: Reply) {
   if (x.status !== 'open') throw Error('Resume this deferred conversation.');
   if (s.changes.find((item) => item.status === 'open') !== x && kind !== 'dismiss')
     throw Error('Finish or defer the current clarification first.');
+  if (x.key === 'project' && kind === 'answer') {
+    const scan = latest(s)!;
+    const target = scan.observations.find((o) => keyOf(o) === r.text.trim());
+    if (
+      !target ||
+      x.evidence !== evidenceKey(scan) ||
+      scan.gaps.some((g) => g.startsWith(keyOf(target) + '#'))
+    )
+      throw Error('Choose an observed role:route from the current complete inspection.');
+    x.key = keyOf(target);
+    x.build = target.build;
+    x.scan = scan.id;
+    x.conversation[0]!.kind = 'scope-question';
+    receipt.kind = 'scope-answer';
+    x.conversation.push(receipt, message('question', ask(x)));
+    notify(s, x.id + ' ' + x.conversation.at(-1)!.text, x);
+    return;
+  }
+  if (kind === 'answer' && x.revision && unresolvedAnswer(x)) {
+    // This reply replaces the unresolved answer without adding a competing criterion.
+    x.conversation.push(message('clarification', clarification(x)!));
+    receipt.kind = kind = 'correct';
+    receipt.replaces = unresolvedAnswer(x);
+  }
   if (kind === 'answer' || kind === 'correct') {
     if (
       kind === 'answer' &&
@@ -491,7 +556,8 @@ export function respond(s: State, kind: string, r: Reply) {
         x.conversation.filter((m) => m.kind === 'question').length
     )
       throw Error('Ask the next question first.');
-    if (kind === 'correct' && r.replaces !== undefined) receipt.replaces = r.replaces;
+    if (kind === 'correct' && r.replaces !== undefined && receipt.replaces === undefined)
+      receipt.replaces = r.replaces;
     const pendingConflict = conflict(effective(x));
     if (pendingConflict && kind === 'answer' && x.conversation.at(-1)?.text === pendingConflict)
       throw Error('Use correct with the answer number in replaces to resolve this conflict.');
@@ -528,7 +594,7 @@ export function respond(s: State, kind: string, r: Reply) {
     !x.revision ||
     !x.requirements ||
     x.evidence !== evidenceKey(latest(s)!) ||
-    latest(s)!.gaps.some((g) => /^(source|context|map|board):/.test(g)) ||
+    latest(s)!.gaps.some((g) => /^(source|context|map|board|scope):/.test(g)) ||
     x.revision !== r.revision ||
     basis(s, x) !== x.revision ||
     !latest(s)?.observations.some((o) => keyOf(o) === x.key)
@@ -538,7 +604,11 @@ export function respond(s: State, kind: string, r: Reply) {
   const currentMatches = matches([x.key, x.detail, ...x.requirements].join(' '), latest(s)!);
   if (kind === 'confirm' && currentMatches.some((id) => !x.suggested?.includes(id)))
     throw Error('New matching ticket. Refresh the summary before confirming.');
-  if (kind === 'confirm' && r.ticket !== undefined && typeof r.ticket !== 'string')
+  if (
+    kind === 'confirm' &&
+    r.ticket !== undefined &&
+    !latest(s)?.tickets?.some((item) => item.id === r.ticket)
+  )
     throw Error('Provide a verified ticket identity.');
   if (kind === 'confirm' && x.suggested?.length && !r.ticket && r.distinct !== true)
     throw Error('Resolve ticket matches before creating duplicate work.');
@@ -569,6 +639,7 @@ export function clarify(s: State, id: string, question?: string) {
   const x = s.changes.find((x) => x.id === id && x.status === 'open');
   if (!x || s.changes.find((item) => item.status === 'open') !== x)
     throw Error('Select the current open change.');
+  if (x.key === 'project') throw Error('Choose an observed role:route before clarification.');
   const count = (kind: string) => x.conversation.filter((m) => m.kind === kind).length;
   if (count('answer') !== count('question')) throw Error('Wait for the outstanding answer.');
   if (question) {
@@ -585,10 +656,19 @@ export function clarify(s: State, id: string, question?: string) {
   if (unresolved.length) throw Error('Resolve remaining information: ' + unresolved[0]);
   if (s.config!.model && (x.modelRevision !== version(x) || x.missing?.length))
     throw Error('Resolve the outstanding reasoning review.');
-  if (latest(s)!.gaps.some((g) => /^(source|context|map|board):/.test(g)))
+  if (latest(s)!.gaps.some((g) => /^(source|context|map|board|scope):/.test(g)))
     throw Error('Restore missing evidence before confirmation.');
   x.requirements = effective(x);
   x.criteria = criteria(x.id, x.requirements, s.config!.model ? x.outcomes : undefined, s.known[x.key]!.role);
+  for (const rule of x.criteria) {
+    if (rule.operation) {
+      const p = s.config!.profiles?.[rule.operation];
+      if (!p || !s.config!.operations?.includes(rule.operation) || keyOf(p) !== x.key) {
+        delete rule.assertion;
+        rule.disposition = 'unresolved';
+      }
+    }
+  }
   x.evidence = evidenceKey(latest(s)!);
   x.suggested = [
     ...new Set([

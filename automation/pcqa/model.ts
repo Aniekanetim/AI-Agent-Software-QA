@@ -89,6 +89,27 @@ export function policy(config: Config) {
     }),
   );
 }
+export function effect(c: Config, k: Pick<Check, 'operation' | 'role' | 'route' | 'data'>) {
+  const profile = c.profiles?.[k.operation!];
+  const entries = (values?: Record<string, string>) =>
+    Object.entries(values ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const data = entries(k.data);
+  const payload = profile?.body
+    ? entries(profile.body).map(([field, value]) => [
+        field,
+        value.replace(/\{(\w+)\}/g, (match, name) => k.data?.[name] ?? match),
+      ])
+    : data;
+  return hash([
+    c.origin,
+    c.environment,
+    keyOf(k),
+    profile?.method ?? (profile?.steps ? 'browser' : k.operation),
+    profile?.steps,
+    profile?.allowWrites,
+    payload,
+  ]);
+}
 export function operationActions(permission: string): Action[] {
   const required: Action[] = permission === 'read' ? [] : ['write'];
   if (permission === 'test-data') required.push('data');
@@ -270,6 +291,7 @@ export type Change = {
     id: string;
     text: string;
     assertion?: Check['assertion'];
+    operation?: string;
     disposition?: 'context' | 'boundary' | 'unresolved';
   }[];
   outcomes?: { answer: number; statement: string }[];
@@ -289,6 +311,8 @@ export type Change = {
   classification?: string;
 };
 export type Check = {
+  // Derived by the planner from the confirmed change, never supplied as authority by a model.
+  binding?: { facet: string; value: string };
   assertions?: NonNullable<Check['assertion']>[];
   criteria?: string[];
   role: string;
@@ -373,6 +397,7 @@ export type State = {
   events: string[];
   pendingEvents?: { type: string; id: string }[];
   inspections?: Record<string, string>;
+  writes?: Record<string, string>;
   signals?: Record<string, string>;
   lastDigest?: string;
   reviewIds?: string[];
