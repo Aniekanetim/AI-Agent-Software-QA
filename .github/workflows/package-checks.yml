@@ -32,6 +32,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: npx --no-install playwright install-deps chromium
       - run: npm run test:browsers
+      - name: Exercise PCQA against a controlled Chromium application
+        run: node .local/build/automation/tests/pcqa.test.js
+        env:
+          PCQA_TEST_BROWSER: '1'
+          PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.local/browsers
       - name: Install pinned Chrome for the DevTools package fixtures
         run: npm run chrome:install
       - run: npm run test:chrome

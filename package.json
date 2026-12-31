@@ -1,9 +1,9 @@
 {
   "name": "ai-agent-software-qa",
-  "version": "1.18.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Task-driven AI QA with agent-selected tools, native WebMCP support, application maps and human review.",
+  "description": "Proactive continuous and task-driven AI QA with agent-selected tools, native WebMCP support, application maps and human review.",
   "license": "MIT",
   "engines": {
     "node": ">=22.12.0"

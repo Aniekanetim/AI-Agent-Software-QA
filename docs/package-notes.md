@@ -1,6 +1,10 @@
 # Package notes
 
-**Version:** 1.18.0. **Created:** 22 October 2026. **Updated:** 10 December 2026. **State:** reusable workflow package.
+**Version:** 2.0.0. **Created:** 22 October 2026. **Updated:** 20 December 2026. **State:** reusable workflow package.
+
+## Version 2.0.0 — Proactive Continuous QA
+
+[PCQA](../automation/pcqa/README.md) adds scheduled and event-based monitoring, role-specific baselines, independent change conversations, an autonomous board and guarded execution. Existing installations remain unconfigured until explicitly enabled. The existing assigned-work review gates and release sign-off remain in place. Unattended operation requires a running host. Complex planning, workflow-specific operations and external delivery require a trusted integration.
 
 ## Version 1.18.0 — restorable project image
 

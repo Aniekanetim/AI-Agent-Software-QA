@@ -17,6 +17,7 @@ Say **Open settings** at any point. The agent shows current values and these are
 13. Test data and datasets
 14. Company context
 15. Project image
+16. [Proactive Continuous QA](../automation/pcqa/README.md)
 
 **Company context → Slack** shows the actual workspace/account, selected channels, history/read gaps, freshness and directory capabilities. Use [guarded company configuration](../automation/company-context/README.md) to add/remove channels or reconnect. Generic JSON saves cannot replace source settings. Preserve Back, Cancel, Close and unrelated onboarding answers. A channel selection is distinct from actual membership/read access; completed external membership changes remain recorded if an edit is canceled.
 
