@@ -3,9 +3,10 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { boardFiles, boardRoot } from '../board/layout.js';
 import { renderCaseTable } from '../execution/table.js';
-import { requireText } from '../shared/store.js';
+import { digest, requireText } from '../shared/store.js';
 import {
   inventory,
+  operationKey,
   currentVerification,
   eligibleTicket,
   executionKey,
@@ -15,7 +16,7 @@ import {
   matches as matchTickets,
 } from './knowledge.js';
 import { ticketReview, boundaryPlan, propose, diagnose } from './reasoning.js';
-import { assertion } from './journey.js';
+import { bound, positionKey, assertion } from './journey.js';
 import { gather, send } from './integrations.js';
 import { adapter, observe, session, journey } from './inspect.js';
 import {
@@ -76,10 +77,13 @@ function ready(s: State, id: string) {
     x.decision?.kind !== 'confirm' ||
     !x.revision ||
     !s.baseline ||
+    s.refreshRequired ||
+    (x.criteria?.some((r) => r.operation) && t.operationKey !== operationKey(c, x)) ||
     (t.plan && t.execution !== executionKey(c)) ||
     t.basis !== snapshot(s, x)
   )
     throw Error('Current change confirmation required.');
+  if (t.linkLost) throw Error('Review required for missing linked work. Link or confirm distinct.');
   if (t.pending || ['linked', 'superseded', 'closed', 'defect'].includes(t.status))
     throw Error('Task unavailable.');
   if (t.depends.some((id) => !currentVerification(s, id))) throw Error('Dependency pending.');
@@ -126,19 +130,30 @@ export function design(s: State, id: string, plan: Plan) {
       throw Error('Outside confirmed scope.');
     const tests = assertions(k);
     if (!k.regression) {
-      delete k.binding;
-      const primary = x.criteria?.find(
-        (rule) => rule.assertion?.kind === 'text' || rule.assertion?.kind === 'rendered',
-      );
+      delete k.bindings;
+      // Bind to what QA reviewed, even when planning starts several scans later.
+      const anchors =
+        s.runs.find((run) => run.id === x.scan)?.observations.find((o) => keyOf(o) === x.key)?.anchors ?? {};
+      const content =
+        x.criteria?.filter(
+          (rule) =>
+            rule.assertion &&
+            (['text', 'rendered'].includes(rule.assertion.kind) ||
+              (rule.assertion.kind === 'not-rendered' && rule.assertion.comparison)),
+        ) ?? [];
       if (
-        primary?.assertion &&
-        k.criteria?.includes(primary.id) &&
-        /:[0-9]+$/.test(x.facet) &&
-        !x.facet.startsWith('interactive:') &&
+        anchors[x.facet] &&
         (!k.operation ||
           (c.profiles?.[k.operation]?.permission === 'read' && !c.profiles[k.operation]!.steps))
-      )
-        k.binding = { facet: x.facet, value: primary.assertion.value };
+      ) {
+        for (const [i, rule] of content.entries()) {
+          if (!k.criteria?.includes(rule.id)) continue;
+          const { kind, value } = rule.assertion!;
+          const candidates = Object.keys(anchors).filter((id) => anchors[id] === digest(value));
+          const facet = i > 0 && candidates.length === 1 ? candidates[0]! : x.facet;
+          (k.bindings ??= []).push({ facet, value, kind, position: positionKey(anchors, facet) });
+        }
+      }
     }
     if (
       !Array.isArray(tests) ||
@@ -230,7 +245,7 @@ async function runCheck(root: string, c: Config, k: Check, key: string, s: State
             fresh.observation.build !== previous.build
           )
             throw Error('Application changed. Inspect again.');
-          return !k.binding || !!fresh.targets[k.binding.facet]?.text.includes(k.binding.value);
+          return bound(k, fresh.targets);
         } finally {
           await ctx?.browser()?.close();
         }
@@ -384,6 +399,7 @@ async function advance(root: string, id: string, guard: () => void, capacity: { 
       const { t } = ready(s, id);
       t.status = 'linked';
       t.linked = matches.join(',');
+      t.linkedIds = matches;
     });
     return false;
   }

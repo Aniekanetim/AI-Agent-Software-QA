@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { command } from '../pcqa/index.js';
@@ -39,6 +39,10 @@ async function app(t: TestContext, options: Partial<Config> = {}, initial = '<p>
         : { summary: 'Approved label', missing: [], ticketIds: ids };
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
+    }
+    if (req.url === '/data') {
+      res.statusCode = 500;
+      return res.end('Approved');
     }
     if (req.method === 'GET') res.statusCode = fixture.getStatus;
     if (req.method === 'POST') {
@@ -713,4 +717,238 @@ test('AE, AF: distinct named actions allow different statuses with separate payl
     task.results.map((r) => r.passed),
     [true, true],
   );
+});
+
+test('AM: a session condition requires clarification before design', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.reply('answer', 'Guests must never see Approved in expired sessions');
+  await f.reply('answer', 'No exceptions');
+  const x = (await f.report()).changes[0]!;
+  assert.equal(x.criteria![0]!.disposition, 'unresolved');
+  await assert.rejects(f.reply('confirm', 'OK', { revision: x.revision }), /answer 1/);
+  assert.equal((await f.report()).board.length, 0);
+});
+test('AN: an unrelated second label cannot repair a compound defect', async (t) => {
+  const f = await app(t, {}, '<h1>Old</h1><p>Wrong</p>');
+  await f.change('<h1>Approved</h1><p>Wrong</p>');
+  await f.confirm('Must contain Approved and must contain Paid');
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+  await f.change(f.fixture.page + '<footer>Paid</footer>');
+  assert.equal((await f.task()).status, 'defect');
+});
+test('AN: inserting a sibling cannot substitute for a rejected paragraph', async (t) => {
+  const f = await app(t);
+  await f.change('<p>Rejected</p>');
+  await f.confirm();
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+  await f.change('<p>Approved</p><p>Rejected</p>');
+  assert.equal((await f.task()).verified, undefined);
+  assert.ok((await f.report()).changes.some((x) => x.status === 'open'));
+});
+test('AP: unused case data cannot bypass replay denial for identical empty POST bodies', async (t) => {
+  const f = await app(t, {
+    ...operationConfig,
+    profiles: { create: { ...target, method: 'POST', permission: 'test-data', fields: ['unused'] } },
+    overrides: { replay: 'deny' },
+  });
+  await f.change();
+  await f.confirm('Must return HTTP 201');
+  f.fixture.postStatus = 201;
+  await f.plan(...['a', 'b'].map((unused) => ({ ...created, data: { unused } })));
+  await f.scan();
+  await f.scan();
+  assert.equal(f.fixture.posts, 1);
+  assert.match((await f.task()).blocked!, /Denied replay/);
+});
+test('AQ: an operation changed after consent cannot run before a fresh review', async (t) => {
+  const f = await app(t, operationConfig);
+  await f.change();
+  await f.confirm('Using create, Must return HTTP 200');
+  await f.invoke('configure', {
+    ...f.config,
+    profiles: { create: { ...f.config.profiles!.create!, body: { item: 'changed' } } },
+  });
+  await f.scan();
+  assert.equal(f.fixture.posts, 0);
+  assert.match((await f.task()).blocked!, /confirmation/);
+});
+test('AQ: require a new scan for changed baseline inputs and pending summaries', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.reply('answer', 'Must contain Approved');
+  await f.reply('answer', 'No exceptions');
+  const revision = (await f.report()).changes[0]!.revision;
+  assert.ok(revision);
+  await f.invoke('configure', { ...f.config, context: ['Project Context/new.md'] });
+  await assert.rejects(f.reply('confirm', 'Yes', { revision }), /confirmation/);
+  const other = { ...f.config, environment: 'other' };
+  await f.invoke('configure', other);
+  await f.scan();
+  const candidate = (await f.report()).candidate!;
+  assert.ok(candidate);
+  await f.invoke('configure', { ...other, dependencies: { 'guest:/': ['guest:/other'] } });
+  await assert.rejects(f.reply('baseline', 'Yes', {}, candidate), /baseline/);
+});
+test('AR: option values and query associations change even with identical labels and destination sets', async (t) => {
+  const page = (v: string, a: number, b: number) =>
+    '<select><option value="' +
+    v +
+    '">Approve</option></select><a href="/?tab=' +
+    a +
+    '">First</a><a href="/?tab=' +
+    b +
+    '">Second</a>';
+  const f = await app(t, { explore: false }, page('reject', 1, 2));
+  await f.change(page('approve', 2, 1));
+  const facets = (await f.report()).changes.map((x) => x.facet);
+  assert.ok(facets.some((id) => id.includes('/option:')));
+  assert.equal(facets.filter((id) => id.includes('/a:')).length, 2);
+});
+test('AR: recovering access reveals simultaneous content changes', async (t) => {
+  const f = await app(t);
+  f.fixture.getStatus = 403;
+  await f.scan();
+  f.fixture.getStatus = 200;
+  await f.change();
+  const r = await f.report();
+  const changed = r.changes.filter((x) => x.scan === r.runs.at(-1)!.id);
+  assert.ok(changed.some((x) => x.facet === 'status'));
+  assert.ok(changed.some((x) => x.facet.endsWith('/p:1')));
+});
+test('AS: canceled linked work needs a fresh disposition', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.confirm();
+  const x = (await f.report()).changes[0]!;
+  for (const status of statuses) mkdirSync(resolve(f.root, boardRoot, status), { recursive: true });
+  const file = resolve(f.root, boardRoot, 'Ready for QA', 'ticket.md');
+  writeFileSync(file, '# QA-81: Check\n' + x.id + '@' + x.scan);
+  await f.scan();
+  assert.equal((await f.task()).status, 'linked');
+  renameSync(file, resolve(f.root, boardRoot, 'Canceled', 'ticket.md'));
+  await f.scan();
+  await f.scan();
+  const task = await f.task();
+  assert.equal(task.status, 'blocked');
+  assert.equal(task.results.length, 0);
+  await f.reply('distinct', 'Proceed independently', { revision: task.ticketReview!.revision }, task.id);
+  await f.scan();
+  assert.equal((await f.task()).status, 'closed');
+});
+test('AS: current verification expires immediately and history respects time and environment', async (t) => {
+  const f = await app(t);
+  await f.change();
+  await f.confirm();
+  await f.scan();
+  const query = (request: string, since = '') =>
+    command(
+      f.root,
+      'history',
+      () => ({}),
+      new Map([
+        ['request', request],
+        ['since', since],
+      ]),
+    ) as Promise<{ last: { current: boolean } }[]>;
+  assert.equal((await query('last verified'))[0]!.last.current, true);
+  assert.deepEqual(await query('last verified', '2100-01-01T00:00:00Z'), []);
+  await f.invoke('configure', { ...f.config, context: ['Project Context/new.md'] });
+  assert.equal((await query('last verified'))[0]!.last.current, false);
+  await f.invoke('configure', { ...f.config, environment: 'other' });
+  await f.scan();
+  await f.reply('baseline', 'Reviewed', {}, (await f.report()).candidate!);
+  assert.equal((await query('never tested')).length, 1);
+  assert.equal((await query('never verified')).length, 1);
+});
+if (process.env.PCQA_TEST_BROWSER === '1') {
+  test('AM: an exact status rejects a longer phrase and passes after correction', async (t) => {
+    const f = await app(t, { browser: true });
+    await f.change('<p>Not Approved</p>');
+    await f.confirm('The status must read "Approved"');
+    await assert.rejects(
+      f.plan({ ...target, expected: 'Approved', assertion: { kind: 'rendered', value: 'Approved' } }),
+      /criterion/,
+    );
+    await f.scan();
+    assert.equal((await f.task()).status, 'defect');
+    await f.change();
+    assert.equal((await f.task()).status, 'closed');
+  });
+  test('AO: failed fetch cannot inherit the initial document status', async (t) => {
+    const f = await app(t, {
+      browser: true,
+      explore: false,
+      operations: ['lookup'],
+      profiles: {
+        lookup: {
+          ...target,
+          permission: 'read',
+          steps: [
+            { action: 'click', selector: '#go' },
+            { action: 'wait', selector: '#done' },
+          ],
+        },
+      },
+    });
+    await f.change(
+      '<button id="go" onclick="fetch(\'/data\').then(()=>document.body.innerHTML=\'<p id=done>Approved</p>\')">Load</button>',
+    );
+    await f.confirm('Using lookup, Must return HTTP 200; Must display Approved');
+    await f.scan();
+    assert.equal((await f.task()).status, 'defect');
+  });
+  test('AO: losing the role marker during a journey blocks verification', async (t) => {
+    const f = await app(
+      t,
+      {
+        browser: true,
+        explore: false,
+        roles: [{ id: 'guest', marker: '#guest', routes: ['/'] }],
+        operations: ['details'],
+        profiles: {
+          details: { ...target, permission: 'read', steps: [{ action: 'click', selector: '#guest' }] },
+        },
+      },
+      '<p id="guest">Guest</p>',
+    );
+    await f.change(
+      '<button id="guest" onclick="document.body.innerHTML=\'<p id=admin>Approved</p>\'">Details</button>',
+    );
+    await f.confirm('Using details, Must display Approved');
+    await f.scan();
+    assert.equal((await f.task()).verified, undefined);
+    assert.match((await f.task()).blocked!, /role marker/i);
+  });
+  test('AR: delegated section next to a button exposes changed content', async (t) => {
+    const page = (v: string) =>
+      '<button onclick="void 0">Details</button><section class="item">More</section><script>document.addEventListener("click",e=>{if(e.target.matches(".item"))document.body.innerText="' +
+      v +
+      '"})</script>';
+    const f = await app(t, { browser: true }, page('First'));
+    await f.change(page('Second'));
+    assert.ok((await f.report()).changes.some((x) => x.facet.startsWith('interactive:')));
+  });
+}
+
+test('AN: inserting a parent does not make the original nested failure pass', async (t) => {
+  const f = await app(t, {}, '<section><p>Old</p></section>');
+  await f.change('<section><p>Rejected</p></section>');
+  await f.confirm();
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+  await f.change('<section><p>Approved</p></section><section><p>Rejected</p></section>');
+  assert.equal((await f.task()).verified, undefined);
+  assert.ok((await f.report()).changes.some((x) => x.status === 'open'));
+});
+test('AN: a stable component can pass a real fix despite insertion of unrelated siblings', async (t) => {
+  const f = await app(t, {}, '<p id="status">Old</p>');
+  await f.change('<p id="status">Rejected</p>');
+  await f.confirm();
+  await f.scan();
+  assert.equal((await f.task()).status, 'defect');
+  await f.change('<p>Other</p><p id="status">Approved</p>');
+  assert.equal((await f.task()).status, 'closed');
 });

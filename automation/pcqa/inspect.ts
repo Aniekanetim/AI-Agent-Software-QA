@@ -1,6 +1,6 @@
 import { assertions } from './criteria.js';
 import { executionKey, inventory, clean } from './knowledge.js';
-import { assertion, expand, rendered, perform, type Profile } from './journey.js';
+import { bound, assertion, expand, rendered, perform, type Profile } from './journey.js';
 import { gather } from './integrations.js';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -38,9 +38,10 @@ function htmlFacts(
   html: string,
   descriptions?: Record<string, string>,
   renderedText: Record<number, string> = {},
+  fullText: Record<number, string> = {},
   masked = new Set<number>(),
 ) {
-  const targets: Record<string, { text: string; rendered?: string }> = {};
+  const targets: Record<string, { text: string; rendered?: string; full?: string }> = {};
   let index = -1;
   const facts: Record<string, string> = {},
     links: string[] = [],
@@ -95,11 +96,29 @@ function htmlFacts(
             'pattern',
             'readonly',
             'href',
+            'action',
+            'method',
+            'enctype',
+            'form',
+            'formaction',
+            'formmethod',
+            'formnovalidate',
+            'novalidate',
+            'name',
+            'list',
+            'target',
+            'aria-selected',
+            'aria-pressed',
+            ...(['option', 'button'].includes(tag) ||
+            ['radio', 'checkbox', 'submit'].includes(attrs.type ?? '')
+              ? ['value']
+              : []),
           ].includes(a.name),
         )
-        .map((a) => [a.name, a.name === 'href' ? a.value.split(/[?#]/)[0] : a.value])
+        .map((a) => [a.name, a.value])
         .sort();
-      targets[parent] = { text: hidden ? '' : text, rendered: renderedText[index] };
+      if (!ignored)
+        targets[parent] = { text: hidden ? '' : text, rendered: renderedText[index], full: fullText[index] };
       if (!ignored && descriptions && text) descriptions[parent] = clean(text);
       if (
         !ignored &&
@@ -190,7 +209,8 @@ export async function observe(
   const descriptions: Record<string, string> = {},
     gaps: string[] = [];
   let displayed: string | undefined, allDisplayed: string | undefined;
-  const renderedText: Record<number, string> = {},
+  const fullText: Record<number, string> = {},
+    renderedText: Record<number, string> = {},
     masked = new Set<number>();
   let exploration: Awaited<ReturnType<typeof expand>> | undefined;
   let status: number,
@@ -224,7 +244,7 @@ export async function observe(
         visual = digest(await page.screenshot({ animations: 'disabled', fullPage: true, mask: masks }));
       if (type.includes('html') && status < 400) {
         displayed = await rendered(page, 'body', false, renderedText);
-        allDisplayed = await rendered(page, 'body', true);
+        allDisplayed = await rendered(page, 'body', true, fullText);
       }
       if (c.explore !== false && type.includes('html') && status < 400) {
         const mapped = (c.discovery ?? [])
@@ -235,7 +255,7 @@ export async function observe(
                 ?.filter((step) => step.action !== 'wait')
                 .map((step) => step.selector) ?? [],
           );
-        exploration = await expand(page, url, c.maxStates ?? 30, guard, mapped);
+        exploration = await expand(page, url, c.maxStates ?? 30, guard, mapped, role.marker);
         if (exploration.incomplete) gaps.push('interactive');
       }
     } finally {
@@ -259,11 +279,11 @@ export async function observe(
   else if (status !== 404 && (status < 200 || status >= 300)) throw Error('Inspection unavailable.');
   const elapsed = Date.now() - started;
   const { facts, links, targets } = type.includes('html')
-    ? htmlFacts(body, c.evidenceText ? descriptions : undefined, renderedText, masked)
+    ? htmlFacts(body, c.evidenceText ? descriptions : undefined, renderedText, fullText, masked)
     : {
         facts: { body: digest(body) } as Record<string, string>,
         links: [],
-        targets: {} as Record<string, { text: string; rendered?: string }>,
+        targets: {} as Record<string, { text: string; rendered?: string; full?: string }>,
       };
   if (exploration) {
     Object.assign(facts, exploration.states);
@@ -304,6 +324,7 @@ export async function observe(
     build: build ? digest(build) : '',
     facts,
     descriptions,
+    anchors: Object.fromEntries(Object.entries(targets).map(([id, target]) => [id, digest(target.text)])),
     links: [...next].sort(),
     elapsed,
   };
@@ -432,7 +453,7 @@ export async function collect(root: string, state: State, trigger: string, guard
                 const probe = await journey(root, c, p, k, scan.id + ':probe:' + task.id + ':' + i, guard);
                 passed =
                   probe.passed &&
-                  (!k.binding || !!targets[k.binding.facet]?.text.includes(k.binding.value)) &&
+                  bound(k, targets) &&
                   probe.builds.every((b) => b === o.build) &&
                   (!o.build || probe.builds.length > 0);
               } else if (assertions(k).length) {

@@ -89,24 +89,33 @@ export function policy(config: Config) {
     }),
   );
 }
+export function requestBody(body: Record<string, string> = {}, interpolate: (text: string) => string) {
+  return Object.fromEntries(
+    Object.entries(body)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([field, value]) => [field, interpolate(value)]),
+  );
+}
 export function effect(c: Config, k: Pick<Check, 'operation' | 'role' | 'route' | 'data'>) {
   const profile = c.profiles?.[k.operation!];
-  const entries = (values?: Record<string, string>) =>
-    Object.entries(values ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const data = entries(k.data);
-  const payload = profile?.body
-    ? entries(profile.body).map(([field, value]) => [
-        field,
-        value.replace(/\{(\w+)\}/g, (match, name) => k.data?.[name] ?? match),
-      ])
-    : data;
+  const interpolate = (value: string) =>
+    value.replace(/\{(\w+)\}/g, (match, name) => (name === 'run' ? match : (k.data?.[name] ?? match)));
+  const payload = profile?.steps
+    ? profile.steps
+        .filter((step) => step.action !== 'wait')
+        .map(({ action, selector, value }) => [
+          action,
+          selector,
+          ['fill', 'select', 'upload'].includes(action) ? interpolate(value ?? '') : undefined,
+        ])
+    : profile
+      ? requestBody(profile.body, interpolate)
+      : requestBody(k.data, (value) => value);
   return hash([
     c.origin,
     c.environment,
     keyOf(k),
-    profile?.method ?? (profile?.steps ? 'browser' : k.operation),
-    profile?.steps,
-    profile?.allowWrites,
+    profile?.steps ? 'browser' : profile ? (profile.method ?? 'GET') : k.operation,
     payload,
   ]);
 }
@@ -244,6 +253,7 @@ export type Observation = {
   build: string;
   facts: Record<string, string>;
   links: string[];
+  anchors?: Record<string, string>;
   descriptions?: Record<string, string>;
   elapsed: number;
 };
@@ -259,6 +269,7 @@ export type Scan = {
   receipts?: string[];
   tickets?: { id: string; title: string }[];
   scope?: string;
+  inputsKey?: string;
   map?: string;
   graph?: Record<string, string[]>;
   reverse?: Record<string, string[]>;
@@ -290,6 +301,9 @@ export type Change = {
   criteria?: {
     id: string;
     text: string;
+    actor?: string;
+    action?: string;
+    precondition?: string;
     assertion?: Check['assertion'];
     operation?: string;
     disposition?: 'context' | 'boundary' | 'unresolved';
@@ -312,7 +326,7 @@ export type Change = {
 };
 export type Check = {
   // Derived by the planner from the confirmed change, never supplied as authority by a model.
-  binding?: { facet: string; value: string };
+  bindings?: { facet: string; value: string; kind: string; position: string }[];
   assertions?: NonNullable<Check['assertion']>[];
   criteria?: string[];
   role: string;
@@ -322,6 +336,7 @@ export type Check = {
   operation?: string;
   regression?: boolean;
   assertion?: {
+    comparison?: 'equals';
     kind: 'status' | 'json' | 'absent' | 'not-rendered' | 'rendered' | 'enabled' | 'text' | 'visible';
     path?: string;
     value: string;
@@ -335,6 +350,9 @@ export type Task = {
   change: string;
   priority: number;
   linked?: string;
+  operationKey?: string;
+  linkedIds?: string[];
+  linkLost?: boolean;
   depends: string[];
   status: string;
   approvals: Partial<Record<Action, string>>;
@@ -385,6 +403,7 @@ export type State = {
   config?: Config;
   epoch: number;
   baseline?: string;
+  refreshRequired?: boolean;
   candidate?: string;
   runs: Scan[];
   changes: Change[];

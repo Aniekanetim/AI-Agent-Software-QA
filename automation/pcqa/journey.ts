@@ -1,6 +1,6 @@
 import { assertions } from './criteria.js';
 import type { Page, BrowserContext, Request } from 'playwright';
-import { allowed, hash, keyOf, type Check, type Config, type Role } from './model.js';
+import { requestBody, allowed, hash, keyOf, type Check, type Config, type Role } from './model.js';
 import { digest, requireText } from '../shared/store.js';
 
 type Step = {
@@ -113,6 +113,43 @@ export async function rendered(
   if (elements) Object.assign(elements, result.texts);
   return result.text;
 }
+// A positional path is ambiguous when a sibling moves, including a sibling of an ancestor.
+// Stable IDs reset the path. Keep only a digest of the surrounding structure.
+export function positionKey(anchors: Record<string, string>, facet: string) {
+  const peers = new Set<string>();
+  for (let path = facet; path; path = path.substring(0, path.lastIndexOf('/'))) {
+    const group = path.replace(/:\d+$/, '');
+    for (const id of Object.keys(anchors)) {
+      if (id !== path && id.replace(/:\d+$/, '') === group) peers.add(id);
+    }
+  }
+  return hash([...peers].map((id) => [id, anchors[id]]));
+}
+function matchesText(text: string | undefined, a: NonNullable<Check['assertion']>) {
+  return (
+    text !== undefined &&
+    (a.comparison === 'equals'
+      ? text.trim().replace(/\s+/g, ' ') === a.value.trim().replace(/\s+/g, ' ')
+      : text.includes(a.value))
+  );
+}
+export function bound(k: Check, targets: Record<string, { text: string; rendered?: string; full?: string }>) {
+  if (!k.bindings?.length) return true;
+  const anchors = Object.fromEntries(
+    Object.entries(targets).map(([id, target]) => [id, digest(target.text)]),
+  );
+  return assertions(k).every((a) => {
+    const binding = k.bindings?.find((b) => b.kind === a.kind && b.value === a.value);
+    if (!binding) return true;
+    if (binding.position !== positionKey(anchors, binding.facet)) return false;
+    const target = targets[binding.facet];
+    const match = matchesText(
+      a.kind === 'text' ? target?.text : a.kind === 'not-rendered' ? target?.full : target?.rendered,
+      a,
+    );
+    return !!target && (a.kind === 'not-rendered' ? !match : match);
+  });
+}
 export function assertion(
   k: Check,
   status: number,
@@ -120,19 +157,19 @@ export function assertion(
   visible = false,
   displayed?: string,
   allDisplayed?: string,
-  targets?: Record<string, { text: string; rendered?: string }>,
+  targets?: Record<string, { text: string; rendered?: string; full?: string }>,
 ) {
   const tests = assertions(k);
   if (!tests.length || (!tests.some((a) => a.kind === 'status') && (status < 200 || status >= 300)))
     return false;
+  if (targets && !bound(k, targets)) return false;
   return tests.every((a) => {
-    if (k.binding && targets && k.binding.value === a.value && (a.kind === 'text' || a.kind === 'rendered'))
-      return !!targets[k.binding.facet]?.[a.kind]?.includes(a.value);
+    if (targets && k.bindings?.some((b) => b.kind === a.kind && b.value === a.value)) return true;
     if (a.kind === 'status') return status === Number(a.value);
     if (a.kind === 'rendered' || a.kind === 'not-rendered') {
       const evidence = a.kind === 'rendered' ? displayed : allDisplayed;
       if (evidence === undefined) throw Error('Incomplete inspection. Browser rendering required.');
-      return a.kind === 'rendered' ? evidence.includes(a.value) : !evidence.includes(a.value);
+      return a.kind === 'rendered' ? matchesText(evidence, a) : !matchesText(evidence, a);
     }
     if (a.kind === 'visible' || a.kind === 'enabled') return visible;
     if (a.kind === 'json') {
@@ -148,7 +185,7 @@ export function assertion(
       }
       return JSON.stringify(value) === a.value;
     }
-    return a.kind === 'absent' ? !body.includes(a.value) : a.kind === 'text' && body.includes(a.value);
+    return a.kind === 'absent' ? !matchesText(body, a) : a.kind === 'text' && matchesText(body, a);
   });
 }
 export async function perform(
@@ -179,7 +216,11 @@ export async function perform(
     const path = url.pathname + url.search;
     return p.response
       ? path === p.response.path && r.method() === p.response.method
-      : !['GET', 'HEAD'].includes(r.method());
+      : p.allowWrites?.length
+        ? p.allowWrites.some((w) => w.path === path && w.method === r.method())
+        : !['GET', 'HEAD'].includes(r.method()) ||
+          ['xhr', 'fetch'].includes(r.resourceType()) ||
+          (r.isNavigationRequest() && !r.frame().parentFrame());
   };
   let status = 0,
     body = '',
@@ -194,19 +235,12 @@ export async function perform(
         if (new URL(res.url()).origin !== c.origin) return;
         const build = res.headers()[header];
         if (build) builds.add(digest(build));
-        if (
-          !p.response &&
-          !p.allowWrites?.length &&
-          res.request().isNavigationRequest() &&
-          res.frame() === page.mainFrame()
-        )
-          status = res.status();
       });
       status = (await page.goto(c.origin + p.route))?.status() ?? 0;
+      if (role.marker) await page.locator(role.marker).first().waitFor({ state: 'visible' });
       page.on('request', (r) => {
         if (selected(r)) requests.push(r);
       });
-      if (role.marker) await page.locator(role.marker).first().waitFor({ state: 'visible' });
       for (const step of p.steps) {
         guard();
         const el = page.locator(step.selector),
@@ -236,8 +270,14 @@ export async function perform(
             break;
         }
       }
-      if (p.response || p.allowWrites?.length) {
-        if (!requests.length) await page.waitForRequest(selected, { timeout: 5000 });
+      if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
+      const responseRequired = assertions(k).some((a) => a.kind === 'status' || a.kind === 'json');
+      const capture = !!(requests.length || p.response || p.allowWrites?.length || responseRequired);
+      if (capture) {
+        if (!requests.length)
+          await page.waitForRequest(selected, { timeout: 5000 }).catch(() => {
+            throw Error('Incomplete inspection. Operation response missing.');
+          });
         if (requests.length !== 1) throw Error('Incomplete inspection. Select one operation response.');
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const response = await Promise.race([
@@ -253,9 +293,8 @@ export async function perform(
         body = await response.text();
         if (requests.length !== 1) throw Error('Incomplete inspection. Multiple operation responses.');
       }
-      if (p.selector) await page.locator(p.selector).waitFor({ state: 'visible' });
       displayed = await rendered(page, p.selector);
-      if (!p.response && !p.allowWrites?.length) body = displayed;
+      if (!capture) body = displayed;
       if (assertions(k).some((a) => a.kind === 'not-rendered'))
         allDisplayed = await rendered(page, 'body', true);
       const control = assertions(k).find((a) => a.kind === 'enabled' || a.kind === 'visible');
@@ -274,7 +313,10 @@ export async function perform(
           })) &&
           (control.kind !== 'enabled' || (await element.isEnabled()));
       }
-      if (requests.length > 1) throw Error('Incomplete inspection. Multiple operation responses.');
+      if (role.marker && !(await page.locator(role.marker).first().isVisible()))
+        throw Error('Incomplete inspection. Role marker lost.');
+      if (requests.length !== Number(capture))
+        throw Error('Incomplete inspection. Multiple operation responses.');
     } finally {
       await page.close();
     }
@@ -294,14 +336,7 @@ export async function perform(
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
-      body:
-        method === 'GET'
-          ? undefined
-          : JSON.stringify(
-              Object.fromEntries(
-                Object.entries(p.body ?? {}).map(([name, value]) => [name, interpolate(value)]),
-              ),
-            ),
+      body: method === 'GET' ? undefined : JSON.stringify(requestBody(p.body, interpolate)),
     });
     const build = response.headers.get(header);
     if (build) builds.add(digest(build));
@@ -327,6 +362,7 @@ export async function expand(
   limit: number,
   guard: () => void,
   mapped: string[] = [],
+  marker?: string,
 ) {
   const delegated = await page.evaluate(() => {
     const handlers = (window as Window & { __pcqaInteractive?: WeakSet<EventTarget> }).__pcqaInteractive;
@@ -339,7 +375,7 @@ export async function expand(
   const selector =
     '[role=tab],summary,button,[role=button],input[type=button],[onclick]:not(a),[tabindex]:not(a,input,textarea,select,[tabindex="-1"]),[role=menuitem],[role=switch],[role=link]:not(a)' +
     (delegated
-      ? ',div:is([id],[class]):not(:has(*)),span:is([id],[class]):not(:has(*)),[data-action]:not(a),[style*="cursor"]:not(a)'
+      ? ',*:is([id],[class]):not(a,input,script,style):not(:has(*)),[data-action]:not(a),[style*="cursor"]:not(a)'
       : '');
   const navigable = (item: ReturnType<Page['locator']>) =>
     item.evaluate((n) => {
@@ -377,6 +413,7 @@ export async function expand(
           const target = page.locator(selector).nth(index);
           if (!(await navigable(target))) throw Error('Changed navigation control.');
           await target.click({ timeout: 2000 });
+          if (marker && !(await page.locator(marker).first().isVisible())) throw Error('Role marker lost.');
         }
         if (new URL(page.url()).origin !== new URL(url).origin) throw Error('Unexpected origin.');
       }

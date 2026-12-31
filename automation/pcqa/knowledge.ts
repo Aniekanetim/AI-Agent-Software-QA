@@ -188,7 +188,9 @@ export function priority(s: State, x: Change) {
   const weights = s.config?.risks?.[x.key],
     summary = x.summary ?? '';
   const previous = s.board.filter(
-    (t) => t.results.some((r) => !r.passed) && s.changes.some((z) => z.id === t.change && z.key === x.key),
+    (t) =>
+      t.results.some((r) => !r.passed && inScope(s, r.scan)) &&
+      s.changes.some((z) => z.id === t.change && z.key === x.key),
   ).length;
   return Math.max(
     1,
@@ -204,9 +206,44 @@ export function priority(s: State, x: Change) {
     ),
   );
 }
+export function inputsKey(c: Config) {
+  return hash([
+    c.origin,
+    c.environment,
+    c.roles,
+    c.dependencies,
+    c.sources,
+    c.context,
+    c.model,
+    c.feeds,
+    c.boardSource,
+    c.maxPages,
+    c.maxStates,
+    c.evidenceText,
+    c.flow,
+    c.discovery?.map((d) => [d, c.profiles?.[d.operation]]),
+    c.watches,
+  ]);
+}
+export function operationKey(c: Config, x: Change) {
+  return hash(
+    x.criteria
+      ?.filter((r) => r.operation)
+      .map((r) => [r.operation, c.operations?.includes(r.operation!), c.profiles?.[r.operation!]]) ?? [],
+  );
+}
+function scopeKey(s: State) {
+  const c = s.config;
+  return c ? hash([c.environment, c.origin, c.roles]) : '';
+}
+function inScope(s: State, scan: string) {
+  const scope = scopeKey(s);
+  return s.runs.some((r) => r.id === scan && r.scope === scope);
+}
 export function executionKey(c: Config) {
   return hash([
-    'ae-al',
+    'am-at',
+    inputsKey(c),
     c.origin,
     c.environment,
     c.roles,
@@ -246,7 +283,10 @@ export function currentVerification(s: State, id: string, seen = new Set<string>
   const basis = verificationBasis(s, x.key, t.plan);
   const results = t.results.filter((r) => r.attempt === t.attempt);
   return (
-    !obs?.gaps.some((g) => g.startsWith('scope:')) &&
+    !s.refreshRequired &&
+    !!obs &&
+    inScope(s, t.verified.scan) &&
+    !obs.gaps.some((g) => g.startsWith('scope:')) &&
     t.verified.build === s.known[x.key]!.build &&
     t.verified.basis === basis &&
     t.plan.cases.every((_, i) => results.some((r) => r.index === i && r.passed && r.basis === basis)) &&
@@ -259,9 +299,13 @@ export function currentVerification(s: State, id: string, seen = new Set<string>
 export function history(s: State, since?: string) {
   const cutoff = since ? Date.parse(since) : 0;
   if (!Number.isFinite(cutoff)) throw Error('Supply an ISO time.');
-  const runs = s.runs.filter((r) => Date.parse(r.at) >= cutoff);
+  const scope = scopeKey(s);
+  const scoped = s.runs.filter((r) => r.scope === scope);
+  const scans = new Set(scoped.map((r) => r.id));
+  const runs = scoped.filter((r) => Date.parse(r.at) >= cutoff);
+  const recent = new Set(runs.map((r) => r.id));
   const changes = s.changes
-    .filter((x) => runs.some((r) => r.id === x.scan))
+    .filter((x) => recent.has(x.scan))
     .map((x) => ({
       id: x.id,
       key: x.key,
@@ -272,24 +316,31 @@ export function history(s: State, since?: string) {
     }));
   const inventory = Object.values(s.known).map((o) => {
     const key = keyOf(o),
-      current = s.changes.filter((x) => x.key === key && x.status !== 'superseded');
+      current = s.changes.filter((x) => recent.has(x.scan) && x.key === key && x.status !== 'superseded');
     const verification = s.board
-      .filter((t) => t.verified && s.changes.some((x) => x.id === t.change && x.key === key))
+      .filter(
+        (t) =>
+          t.verified &&
+          scans.has(t.verified.scan) &&
+          Date.parse(t.verified.at) >= cutoff &&
+          s.changes.some((x) => x.id === t.change && x.key === key),
+      )
       .map((t) => ({
         id: t.id,
-        ...t.verified,
+        ...t.verified!,
         current: currentVerification(s, t.id),
       }));
+    verification.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     return {
       key,
-      observed: o.build,
+      observed: runs.some((r) => r.observations.some((item) => keyOf(item) === key)) ? o.build : undefined,
       unresolved: current.filter((x) => ['open', 'deferred'].includes(x.status)).map((x) => x.id),
       confirmed: current.filter((x) => x.status === 'confirmed').map((x) => x.id),
       verification,
       neverTested: !s.board.some((t) =>
         t.results.some((r) => {
           const k = t.plan?.cases[r.index];
-          return k && keyOf(k) === key;
+          return k && keyOf(k) === key && scans.has(r.scan) && Date.parse(r.at) >= cutoff;
         }),
       ),
       neverVerified: !verification.length,

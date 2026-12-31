@@ -101,6 +101,21 @@ The [executable acceptance cases](../automation/tests/pcqa-acceptance.test.ts) c
 | AK | 19, 22, 29 | Unknown tickets and longer references cannot absorb a task. Executed failures differ from routes with no test history. A real component fix can still close the task. |
 | AL | 1–32 | Run type checking, the complete repository suite, Chromium scenarios and the Windows and Ubuntu package checks. Verify configured provider delivery and actual worker access separately. |
 
+## Sixth audit remediation
+
+The [acceptance scenarios](../automation/tests/pcqa-acceptance.test.ts) exercise the following decisions with disposable applications. Run the browser cases with `PCQA_TEST_BROWSER=1` and a configured Chromium executable.
+
+| Phase | Requirements | Expected behavior |
+| --- | --- | --- |
+| AM | 11, 15, 24 | An expired-session condition returns to QA. Exact display text rejects a longer phrase and a weaker plan. |
+| AN | 15, 24, 29 | A new footer, sibling or parent cannot repair the original defect. A stable ID permits a genuine correction. |
+| AO | 4, 24, 30 | A failed fetch fails the operation even when the page reports success. Losing the role marker blocks verification. |
+| AP | 16, 28, 30 | Two cases with different unused inputs and the same empty POST body require replay permission. |
+| AQ | 8, 10, 16, 24 | Changed evidence invalidates stale baseline and summary decisions and current verification. A changed named operation cannot run under earlier consent. |
+| AR | 2, 3, 31 | Detect option values, swaps between query destinations, delegated section controls and changed content after access recovery. |
+| AS | 19, 22 | A missing ticket triggers review. History isolates environments and respects time limits on verification records. |
+| AT | 1–32 | Run type checking, the repository suite, PCQA browser cases and package checks. Use the matrix above for provider and host validation. |
+
 ## Before operational sign-off
 
 Use a disposable test deployment, dedicated accounts and controlled notification recipients. Verify measured versus expected coverage, denied operations, role isolation, actor authentication, duplicate handling, restart recovery, cost and rate limits. Run a real model conversation with deliberate contradictions. Confirm the planner stays idle until the correct QA decision. Exercise a deployment during execution and independently verify destination receipts and cleanup. Keep release authorization separate from internal task closure.

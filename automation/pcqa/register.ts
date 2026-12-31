@@ -1,6 +1,6 @@
 import { clarification, criteria, conflict, unresolvedAnswer } from './criteria.js';
 import { authenticate } from './runtime.js';
-import { matches, priority as score, related } from './knowledge.js';
+import { inputsKey, operationKey, matches, priority as score, related } from './knowledge.js';
 import { effective, gaps, version } from './reasoning.js';
 import { requireText } from '../shared/store.js';
 import {
@@ -43,7 +43,23 @@ export function configure(s: State, config: Config) {
       c.explore,
       c.flow,
     ]);
+  if (s.config) {
+    const changed = inputsKey(s.config) !== inputsKey(config);
+    if (changed) {
+      delete s.candidate;
+      s.refreshRequired = true;
+    }
+    for (const x of s.changes) {
+      if (!changed && operationKey(s.config, x) === operationKey(config, x)) continue;
+      if (['open', 'deferred'].includes(x.status)) {
+        delete x.revision;
+        delete x.summary;
+        delete x.modelRevision;
+      }
+    }
+  }
   if (s.config && scope(s.config) !== scope(config)) {
+    s.refreshRequired = true;
     s.known = {};
     s.events = [];
     s.pendingEvents = [];
@@ -97,10 +113,22 @@ function ask(x: Change) {
 }
 export function basis(s: State, x: Change) {
   const o = s.known[x.key];
-  return hash([x.id, x.scan, x.criteria, x.summary, x.sources, o?.build, o?.facts[x.facet], x.conversation]);
+  return hash([
+    inputsKey(s.config!),
+    operationKey(s.config!, x),
+    x.id,
+    x.scan,
+    x.criteria,
+    x.summary,
+    x.sources,
+    o?.build,
+    o?.facts[x.facet],
+    x.conversation,
+  ]);
 }
 export function evidenceKey(scan: Scan) {
   return hash([
+    scan.inputsKey,
     scan.map,
     scan.sources,
     scan.inputs,
@@ -109,6 +137,8 @@ export function evidenceKey(scan: Scan) {
 }
 export function record(s: State, scan: Scan) {
   active(s);
+  scan.inputsKey = inputsKey(s.config!);
+  delete s.refreshRequired;
   s.runs.push(scan);
   if (scan.gaps.length && (s.config?.gapAlerts !== 'critical' || scan.severity === 'critical'))
     notify(s, 'Incomplete inspection ' + scan.id + ' — ' + scan.gaps.join(', '));
@@ -133,10 +163,7 @@ export function record(s: State, scan: Scan) {
     s.known[key] = o;
     const facets = new Set([...Object.keys(old?.facts ?? {}), ...Object.keys(o.facts)]);
     const changed = [...facets].filter((f) => old?.facts[f] !== o.facts[f]);
-    const transitions =
-      !old ||
-      ['401', '403', '404'].includes(old.facts.status!) ||
-      ['401', '403', '404'].includes(o.facts.status!);
+    const transitions = !old || old.facts.status === '404' || ['401', '403', '404'].includes(o.facts.status!);
     const changes = transitions
       ? changed.filter((f) => f === 'status')
       : changed.filter((f) => f !== 'visual' || changed.length === 1);
@@ -329,7 +356,29 @@ export function record(s: State, scan: Scan) {
     }
   }
   for (const t of s.board) {
-    if (['closed', 'superseded', 'linked'].includes(t.status)) continue;
+    if (t.status === 'linked' && t.linked && !scan.gaps.some((g) => /^(board|source):/.test(g))) {
+      const ids =
+        t.linkedIds ??
+        t.linked
+          .split(',')
+          .filter((id) => s.runs.some((run) => run.tickets?.some((ticket) => ticket.id === id)));
+      const missing = ids.filter((id) => !scan.tickets?.some((ticket) => ticket.id === id));
+      if (missing.length) {
+        t.status = 'blocked';
+        t.linkLost = true;
+        t.approvals = {};
+        t.ticketReview = { ids: missing, revision: hash([t.id, t.linked, scan.id]) };
+        t.history.push(message('link-lost', missing.join(', ')));
+        notify(
+          s,
+          t.id +
+            ' linked work no longer eligible: ' +
+            missing.join(', ') +
+            '. Link a replacement or confirm distinct work.',
+        );
+      }
+    }
+    if (t.linkLost || ['closed', 'superseded', 'linked'].includes(t.status)) continue;
     if (t.status === 'defect') {
       const change = s.changes.find((x) => x.id === t.change)!;
       const matched = t.plan?.cases.some((_, i) => scan.matches?.includes(t.id + ':' + i));
@@ -456,6 +505,13 @@ export function respond(s: State, kind: string, r: Reply) {
   const t = s.board.find((t) => t.id === r.id);
   if (t) {
     if (kind === 'distinct' && t.ticketReview && r.revision === t.ticketReview.revision && !t.pending) {
+      if (t.linkLost) {
+        delete t.linkLost;
+        delete t.linked;
+        delete t.linkedIds;
+        delete t.blocked;
+        t.status = 'backlog';
+      }
       t.distinctTickets = r.revision;
       t.history.push({ ...receipt, text: t.ticketReview.ids.join(', ') + ' - ' + receipt.text });
       delete t.ticketReview;
@@ -466,6 +522,10 @@ export function respond(s: State, kind: string, r: Reply) {
         throw Error('Select an existing open ticket from the latest scan.');
       requireText(r.ticket);
       t.linked = r.ticket;
+      t.linkedIds = [r.ticket];
+      delete t.linkLost;
+      delete t.ticketReview;
+      delete t.blocked;
       t.status = 'linked';
       t.history.push(receipt);
       return;
@@ -590,6 +650,7 @@ export function respond(s: State, kind: string, r: Reply) {
     return;
   }
   if (
+    s.refreshRequired ||
     !['confirm', 'no-test'].includes(kind) ||
     !x.revision ||
     !x.requirements ||
@@ -625,6 +686,8 @@ export function respond(s: State, kind: string, r: Reply) {
     change: x.id,
     priority,
     linked: r.ticket,
+    linkedIds: r.ticket ? [r.ticket] : undefined,
+    operationKey: operationKey(s.config!, x),
     depends,
     status: r.ticket ? 'linked' : 'backlog',
     approvals: {},
@@ -639,6 +702,7 @@ export function clarify(s: State, id: string, question?: string) {
   const x = s.changes.find((x) => x.id === id && x.status === 'open');
   if (!x || s.changes.find((item) => item.status === 'open') !== x)
     throw Error('Select the current open change.');
+  if (s.refreshRequired) throw Error('Inspect changed configuration before clarification.');
   if (x.key === 'project') throw Error('Choose an observed role:route before clarification.');
   const count = (kind: string) => x.conversation.filter((m) => m.kind === kind).length;
   if (count('answer') !== count('question')) throw Error('Wait for the outstanding answer.');
@@ -683,7 +747,7 @@ export function clarify(s: State, id: string, question?: string) {
       (rule) =>
         rule.id +
         ' - ' +
-        rule.text +
+        [rule.actor, rule.precondition, rule.text].filter(Boolean).join(' / ') +
         ' → ' +
         (rule.assertion ? JSON.stringify(rule.assertion) : rule.disposition),
     ),

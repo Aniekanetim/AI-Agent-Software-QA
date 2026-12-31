@@ -39,8 +39,8 @@ function visibility(text: string) {
 }
 // Do not turn a precondition into part of a negative literal.
 function conditional(text: string) {
-  return /\b(after|before|until|unless|except|while|once|whenever|when|if|during|provided that|depending on)\b/i.test(
-    text.replace(/"[^"]*"/g, ''),
+  return /\b(after|before|until|unless|except|while|once|whenever|when|if|during|provided that|depending on|upon|assuming|as long as|in|for|under|on|with|without|only|given|where|excepting)\b/i.test(
+    text.replace(/"[^"]*"|“[^”]*”|'[^']*'/g, ''),
   );
 }
 function parse(text: string, role?: string): Assertion[] {
@@ -63,21 +63,27 @@ function parse(text: string, role?: string): Assertion[] {
     if (actor && !['everyone', 'all user', 'all role', role.toLowerCase().replace(/s$/, '')].includes(actor))
       return [];
   }
+  if (visual && /["“”]/.test(visual.value)) return [];
   if (visual && (!visual.value || /\b(?:and|unless|except|if|when|but|or)\b/i.test(visual.value))) return [];
   if (visual) return [{ kind: visual.negative ? 'not-rendered' : 'rendered', value: visual.value }];
   const command =
-    /^(?:(?:the )?(?:page|screen|status|message|response|it|application|app) )?(?:(?:must|should|shall|will) )?(?:(not|never) )?(contain|include|display|show|say|read|change to)\s+(.+)$/i.exec(
+    /^(?:(?:the )?(?:page|screen|status|message|response|it|application|app) )?(?:(?:must|should|shall|will) )?(?:(not|never) )?(contain|include|display|show|say|read|change to|be|equal)\s+(.+)$/i.exec(
       text,
     );
   const appear = /^(.+?) (?:must|should) (?:appear|be displayed)$/i.exec(text);
   if (!command && !appear) return [];
   const raw = command?.[3] ?? appear![1]!;
-  const value = literal(raw);
-  if (/^"[^"]+"[.!?]?$/.test(raw) === false && raw.includes('"')) return [];
+  const exact = /^(say|read|change to|be|equal)$/i.test(command?.[2] ?? '') || /^exactly /i.test(raw);
+  const value = literal(raw.replace(/^exactly /i, ''));
+  if (/^(?:exactly )?"[^"]+"[.!?]?$/i.test(raw) === false && raw.includes('"')) return [];
   if (!value || (!raw.startsWith('"') && /\b(?:and|unless|except|if|when|but|or)\b/i.test(value))) return [];
   const content = /^(contain|include)$/i.test(command?.[2] ?? '');
   return [
-    { kind: command?.[1] ? (content ? 'absent' : 'not-rendered') : content ? 'text' : 'rendered', value },
+    {
+      kind: command?.[1] ? (content ? 'absent' : 'not-rendered') : content ? 'text' : 'rendered',
+      value,
+      ...(exact ? { comparison: 'equals' as const } : {}),
+    },
   ];
 }
 export function criteria(id: string, answers: string[], outcomes: Change['outcomes'] = [], role?: string) {
@@ -106,9 +112,17 @@ export function criteria(id: string, answers: string[], outcomes: Change['outcom
     }
     const parsed = statements.map((part) => parse(part, role));
     if (parsed.every((list) => list.length)) {
-      parsed
-        .flat()
-        .forEach((assertion, j) => rules.push({ id: prefix + '.' + (j + 1), text, assertion, operation }));
+      parsed.flat().forEach((assertion, j) =>
+        rules.push({
+          id: prefix + '.' + (j + 1),
+          text,
+          actor: role,
+          action: statements[j],
+          precondition: operation,
+          assertion,
+          operation,
+        }),
+      );
     } else {
       const context =
         index > 0 &&
@@ -145,6 +159,13 @@ export function conflict(answers: string[]) {
   for (const [i, answer] of answers.entries()) {
     const operation = /^using ([\w-]+),/i.exec(answer)?.[1] ?? '';
     for (const part of answer.split(/\s*;\s*|\s+and\s+(?=(?:must|should)\s)/i)) {
+      const exact = parse(part.trim().replace(/^using [\w-]+,\s*/i, ''))[0];
+      if (exact?.comparison && exact.kind === 'rendered') {
+        const key = ':exact:' + operation;
+        if (scalar.has(key) && scalar.get(key) !== exact.value)
+          return 'Conflicting exact values. Which answer should be corrected?';
+        scalar.set(key, exact.value);
+      }
       const status = /^(?:must|should) return HTTP (\d{3})[.]?$/i.exec(
         part.trim().replace(/^using [\w-]+,\s*/i, ''),
       );
@@ -238,7 +259,11 @@ export function trace(x: Change, plan: Plan, numeric?: Plan) {
       if (rule.operation && k.operation !== rule.operation) return false;
       if (!a) return true;
       return assertions(k).some(
-        (test) => test.kind === a.kind && test.value === a.value && test.path === a.path,
+        (test) =>
+          test.kind === a.kind &&
+          test.value === a.value &&
+          test.path === a.path &&
+          test.comparison === a.comparison,
       );
     };
     if (direct.some((k) => k.criteria?.includes(rule.id) && !covers(k))) fail();

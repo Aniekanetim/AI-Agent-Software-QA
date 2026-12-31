@@ -356,7 +356,9 @@ export async function command(
         return result.changes.filter((x) => x.kind && query.includes(x.kind));
       if (/unverified|not tested|untested/.test(query)) return result.unverified;
       if (/last verified|last passed/.test(query))
-        return result.inventory.map((o) => ({ key: o.key, last: o.verification.at(-1) }));
+        return result.inventory
+          .filter((o) => o.verification.length)
+          .map((o) => ({ key: o.key, last: o.verification.at(-1) }));
       return result;
     }
     case 'install':
